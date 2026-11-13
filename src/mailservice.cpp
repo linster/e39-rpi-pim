@@ -466,11 +466,20 @@ grpc::ServerUnaryReactor *MailService::GetMessage(grpc::CallbackServerContext *c
                                                   v1::MailMessage *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
-        getMessage(request, response, call);
+        getMessage(request, response, nullptr, call);
     });
 }
 
-void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, UnaryCall call)
+grpc::ServerUnaryReactor *MailService::GetMessageHtml(grpc::CallbackServerContext *context,
+                                                      const v1::GetMessageRequest *request,
+                                                      v1::MailMessageHtml *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        getMessage(request, response->mutable_message(), response->mutable_html(), call);
+    });
+}
+
+void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, std::string *html, UnaryCall call)
 {
     if (auto status = akonadiAvailable(); !status.ok()) {
         call.finish(status);
@@ -478,7 +487,7 @@ void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessa
     }
     google::protobuf::RepeatedPtrField<std::string> ids;
     *ids.Add() = request->message_id();
-    fetchItems(ids, true, [this, request, response, call](grpc::Status status, const Akonadi::Item::List &items) {
+    fetchItems(ids, true, [this, request, response, html, call](grpc::Status status, const Akonadi::Item::List &items) {
         if (!status.ok()) {
             call.finish(status);
             return;
@@ -497,6 +506,9 @@ void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessa
         response->set_text_was_html(text.wasHtml);
         mailtext::addAttachments(*message, response);
         response->mutable_summary()->set_has_attachments(response->attachments_size() > 0);
+        if (html) {
+            *html = mailtext::htmlBody(m).toStdString();
+        }
         if (!request->mark_seen() || item.flags().contains(Akonadi::MessageFlags::Seen)) {
             call.finish();
             return;

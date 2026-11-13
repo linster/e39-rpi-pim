@@ -22,6 +22,11 @@ struct Text {
 // transfer encodings decoded.
 Text bodyText(const KMime::Message &message);
 
+// The text/html body part, decoded (empty if there's none). Looks at the
+// same parts as bodyText(), but takes the HTML alternative even when there
+// is a plain one.
+QString htmlBody(const KMime::Message &message);
+
 // HTML → readable plain text (paragraphs and line breaks kept, no markup,
 // no style/script contents).
 QString htmlToText(const QString &html);

@@ -345,6 +345,29 @@ private Q_SLOTS:
         QCOMPARE(get("x").first.error_code(), grpc::StatusCode::NOT_FOUND);
     }
 
+    void getMessageHtml()
+    {
+        v1::GetMessageRequest request;
+        request.set_message_id(message("inbox", "Road trip plans")->id());
+        auto [status, m] = call(m_bridge.mail.get(), &Mail::GetMessageHtml, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        // Everything GetMessage gives ...
+        QCOMPARE(m.message().text(), "Leaving Saturday at 8. Bring the cooler.");
+        QCOMPARE(m.message().summary().subject(), "Road trip plans");
+        QCOMPARE(m.message().cc(0).email(), "carol@example.com");
+        // ... and the HTML.
+        QCOMPARE(m.html(), "<p>Leaving <b>Saturday</b> at 8. Bring the cooler.</p>");
+
+        request.set_message_id(message("inbox", "Insurance documents")->id());
+        std::tie(status, m) = call(m_bridge.mail.get(), &Mail::GetMessageHtml, request);
+        QVERIFY(status.ok());
+        QVERIFY(m.html().empty()); // plain text only
+        QCOMPARE(m.message().attachments_size(), 1);
+
+        request.set_message_id("999999");
+        QCOMPARE(call(m_bridge.mail.get(), &Mail::GetMessageHtml, request).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
+
     void flags()
     {
         const qsizetype before = m_notices->messages().size();

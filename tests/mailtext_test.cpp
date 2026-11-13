@@ -73,6 +73,19 @@ private Q_SLOTS:
         QCOMPARE(mailtext::firstAddress(std::as_const(*m).replyTo()).email(), "trips@example.com");
     }
 
+    void html()
+    {
+        // Alternative: the HTML part, although there's a plain one.
+        QCOMPARE(mailtext::htmlBody(*load("alternative.eml")), QStringLiteral("<p>Leaving <b>Saturday</b> at 8. Bring the cooler.</p>"));
+        // HTML-only: as is (decoded, with its <style>).
+        const QString newsletter = mailtext::htmlBody(*load("html-only.eml"));
+        QVERIFY(newsletter.startsWith(QLatin1StringView("<html><head><style>")));
+        QVERIFY(newsletter.contains(QLatin1StringView("Spring&nbsp;meet in <b>Regina</b>")));
+        // None.
+        QVERIFY(mailtext::htmlBody(*load("plain.eml")).isEmpty());
+        QVERIFY(mailtext::htmlBody(*load("attachment.eml")).isEmpty());
+    }
+
     void attachment()
     {
         const auto m = load("attachment.eml");

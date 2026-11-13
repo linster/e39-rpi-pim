@@ -62,7 +62,31 @@ QString attachmentName(const KMime::Content *content)
     return QStringLiteral("attachment");
 }
 
+// The first HTML body part, not descending into attachments.
+const KMime::Content *findHtml(const KMime::Content *content)
+{
+    const auto *type = content->contentType();
+    if (type && type->isMultipart()) {
+        for (const auto *child : content->contents()) {
+            if (const auto *html = findHtml(child)) {
+                return html;
+            }
+        }
+        return nullptr;
+    }
+    if (content->parent() && KMime::isAttachment(content)) {
+        return nullptr;
+    }
+    return type && type->isHTMLText() ? content : nullptr;
+}
+
 } // namespace
+
+QString htmlBody(const KMime::Message &message)
+{
+    const auto *html = findHtml(&message);
+    return html ? html->decodedText() : QString();
+}
 
 QString htmlToText(const QString &html)
 {

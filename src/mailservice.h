@@ -56,6 +56,9 @@ public:
     grpc::ServerUnaryReactor *GetMessage(grpc::CallbackServerContext *context,
                                          const v1::GetMessageRequest *request,
                                          v1::MailMessage *response) override;
+    grpc::ServerUnaryReactor *GetMessageHtml(grpc::CallbackServerContext *context,
+                                             const v1::GetMessageRequest *request,
+                                             v1::MailMessageHtml *response) override;
     grpc::ServerUnaryReactor *SetMessageFlags(grpc::CallbackServerContext *context,
                                               const v1::SetMessageFlagsRequest *request,
                                               google::protobuf::Empty *response) override;
@@ -78,7 +81,9 @@ private:
     using ItemsDone = std::function<void(grpc::Status, Akonadi::Item::List)>;
 
     void listMessages(const v1::ListMessagesRequest *request, v1::ListMessagesResponse *response, UnaryCall call);
-    void getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, UnaryCall call);
+    // GetMessage and GetMessageHtml (html: where the HTML body goes, or
+    // null).
+    void getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, std::string *html, UnaryCall call);
     void setFlags(const v1::SetMessageFlagsRequest *request, UnaryCall call);
     void moveMessages(const v1::MoveMessagesRequest *request, UnaryCall call);
     void trashMessages(const v1::TrashMessagesRequest *request, UnaryCall call);

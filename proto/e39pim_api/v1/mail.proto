@@ -38,6 +38,9 @@ service MailService {
   // One message with its text. Downloads it from the server if it isn't
   // stored yet (UNAVAILABLE if the account is offline or unreachable).
   rpc GetMessage(GetMessageRequest) returns (MailMessage);
+  // Like GetMessage (the same message, text and all), plus the message's
+  // HTML body for showing it as a web page. See MailMessageHtml.
+  rpc GetMessageHtml(GetMessageRequest) returns (MailMessageHtml);
   // Read/unread, flagged/unflagged; only the fields that are set change.
   rpc SetMessageFlags(SetMessageFlagsRequest) returns (google.protobuf.Empty);
   // To another folder of the same account. FAILED_PRECONDITION across
@@ -134,6 +137,20 @@ message MailMessage {
   string text = 5;
   bool text_was_html = 6;
   repeated Attachment attachments = 7;
+}
+
+// A message with its HTML body.
+message MailMessageHtml {
+  // Exactly what GetMessage returns.
+  MailMessage message = 1;
+  // The text/html part, decoded to UTF-8 (also when the message has a
+  // plain-text part too); empty if the message has no HTML part.
+  //
+  // As the sender wrote it: not sanitised. A viewer must not run its
+  // scripts or load remote content without asking (tracking pixels).
+  // Inline images are referenced as "cid:<Content-ID>" and left as they
+  // are; the bridge doesn't serve them (yet).
+  string html = 2;
 }
 
 message ListMailFoldersRequest {

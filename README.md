@@ -16,7 +16,8 @@ state (`StatusService`). The HMI
 views, saves them from its event editor, has a to-do list, account
 screens, and a calendar debug window. Next: mail accounts (phase 8), the
 HMI's mail app (9), contacts (10, 11), and the rest of phase 6 on the Pi. The work plan is in
-[`TODO.md`](TODO.md).
+[`TODO.md`](TODO.md); problems found in Akonadi and KDE PIM, and what the
+bridge does about them, in [`AKONADI_BUGS.md`](AKONADI_BUGS.md).
 
 ## Architecture
 
@@ -111,7 +112,7 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | `todo.proto` | `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo`. For `TodoListScreen`. |
 | `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
 | `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
-| `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
+| `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `GetMessageHtml` (plus the HTML body, for a web view), `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
 | `common.proto` | | `Date`; ID and error conventions. |
 
 Contacts come later as a new service in `v1` (TODO phase 10).
