@@ -293,6 +293,15 @@ Known issues / later:
       CPU (startup, first sync, idle, a week query), as in the Yocto
       README's "Memory usage". Replace the estimates in this README. Check
       what QtWebEngine costs the Google resource.
+- [ ] musl's allocator: compare a first sync (CPU time, wall time) with
+      and without mimalloc preloaded in the image (`LD_PRELOAD`, Alpine's
+      `mimalloc2`). musl is the one part of the container approach that
+      can be slower than native (allocation-heavy Qt/Akonadi code); if it
+      matters and mimalloc doesn't fix it, Debian is the fallback base.
+- [ ] Yocto side: `meta-e39rpi-pim` in e39-rpi-yocto, branch
+      `claude-pim-integration` (worktree `~/e39-rpi-yocto-pim`): podman,
+      the image from an OCI archive, `e39pim.timer`/`.service`. Written,
+      not built yet; build and test in qemux86-64 first.
 - [ ] Can `akonadi_migration_agent` go (~28 MB PSS)? It migrates data from
       older KDE versions; check what its migrations do in 26.04 and whether
       a KDE upgrade of the image needs it.
