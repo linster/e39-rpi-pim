@@ -6,11 +6,12 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 3 done.** The container runs Akonadi and the bridge; the
-bridge serves `StatusService` and reads calendars and events
-(`CalendarService`). The HMI (branch `pim-calendar` of e39-rpi) shows them
-in its week and month views and has a calendar debug window. Next: writing
-events and to-dos (phase 4), then accounts. The work plan is in
+**Status: phase 4 done.** The container runs Akonadi and the bridge; the
+bridge reads and writes calendars, events and to-dos (`CalendarService`,
+`TodoService`) and reports Akonadi's state (`StatusService`). The HMI
+(branch `pim-calendar` of e39-rpi) shows events in its week and month
+views, saves them from its event editor, has a to-do list, and a calendar
+debug window. Next: accounts (phase 5). The work plan is in
 [`TODO.md`](TODO.md).
 
 ## Architecture
@@ -102,7 +103,7 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | File | Service | RPCs |
 | --- | --- | --- |
 | `status.proto` | `StatusService` | `GetStatus`, `WatchStatus` (stream): Akonadi's state, versions, database driver. |
-| `calendar.proto` | `CalendarService` | `ListCalendars`, `ListEvents`, `GetEvent`, `CreateEvent`, `UpdateEvent`, `DeleteEvent`, `WatchChanges` (stream). See "Events" below. |
+| `calendar.proto` | `CalendarService` | `ListCalendars`, `ListEvents`, `GetEvent`, `CreateEvent`, `UpdateEvent`, `DeleteEvent`, `WatchChanges` (stream). See "Events" and "Writing" below. |
 | `todo.proto` | `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo`. For `TodoListScreen`. |
 | `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
 | `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
@@ -155,6 +156,31 @@ Contacts (and maybe mail) come later as new services in `v1`.
 - **Cache** (`src/calendarcache.cpp`): the bridge loads a calendar's
   incidences the first time a request needs them and keeps them up to date
   from the monitor, so moving through weeks doesn't fetch everything again.
+
+### Writing
+
+- `CreateEvent`/`UpdateEvent`/`DeleteEvent` and the to-do writes go to the
+  calendar's account through Akonadi (`ItemCreateJob`/`ItemModifyJob`/
+  `ItemDeleteJob`, `src/calendarstore.cpp`), which syncs them to the server.
+  The bridge's cache takes the change at once, so the next query sees it.
+- API fields → KCalendarCore (`src/incidenceedit.cpp`): field masks (the
+  time fields go together), zones (timed events stored with the given
+  zone, empty = the bridge's), all-day dates (API end exclusive,
+  KCalendarCore end inclusive), RRULE parsing.
+- One occurrence of a repeating event: the first change creates an
+  exception (`KCalendarCore::Calendar::createException`, an item of its
+  own with the series' UID and a RECURRENCE-ID); deleting one adds an
+  EXDATE to the series and removes its exception, so a moved occurrence
+  doesn't reappear at its original time. Deleting a series removes its
+  exceptions too.
+- Revisions: a change states the revision it's based on (an occurrence's
+  is its exception's if it has one, else the series'). The bridge checks it
+  against its cache, and Akonadi checks it again atomically on modify
+  (`[LLCONFLICT]`); both give ABORTED. `ItemModifyJob`'s automatic conflict
+  handling, a dialog, is turned off.
+- The cache ignores notifications for older revisions than it holds:
+  notifications from a sync can arrive after the bridge's own write was
+  cached.
 
 ## Accounts and OAuth
 
@@ -419,6 +445,15 @@ mounted, under `dbus-run-session`. Extra arguments go to ctest
   moved through Akonadi gives one notice with the old and new times). The
   blocking gRPC calls run on another thread while the test's main thread
   runs the Qt event loop the bridge answers on.
+- `tests/incidenceedit_test.cpp`: API fields → KCalendarCore without
+  Akonadi: field masks, timed/all-day times and zones, RRULEs, validation,
+  to-do due dates, completing (also repeating) to-dos, EXDATE.
+- `tests/writes_test.cpp` (`akonadi-sqlite-writes_test`): writes over gRPC
+  against an isolated Akonadi, in order: create timed/all-day events and
+  their errors, update a whole event (and a stale revision → ABORTED),
+  change one occurrence twice, delete single occurrences (also a moved
+  one) and a whole series, to-dos (list order, create, update, complete,
+  delete). `tests/testbridge.h` sets up the bridge for such tests.
 
 `testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
 Tokyo) have had the same rules for decades, so tzdata updates don't break

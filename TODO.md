@@ -158,18 +158,60 @@ Notes:
 - `EventSplitter.splitToMultipleEvents` builds the next day with
   `startTime.day + 1`, which breaks at the end of a month (not changed).
 
-## Phase 4: write events and to-dos
+## Phase 4: write events and to-dos (done 2026-11-12)
 
-- [ ] `CreateEvent` into a chosen calendar (`Akonadi::ItemCreateJob` with a
-      `KCalendarCore::Event` payload). Refuse read-only calendars.
-- [ ] `UpdateEvent`: whole series or one occurrence (add an exception);
-      check `revision`, return a "changed meanwhile" error on conflict.
-- [ ] `DeleteEvent`: whole series or one occurrence (EXDATE).
-- [ ] `TodoService`: list (with due dates, priority, completed),
-      create, update, complete, delete.
-- [ ] Tests for all of the above, including the revision conflict.
-- [ ] HMI: `WeekViewRepo.saveEditedEvent` and the editor screen save
-      through the API; `TodoListScreen` shows and completes to-dos.
+Bridge:
+
+- [x] `CreateEvent` into a chosen calendar; refuses read-only calendars and
+      ones without events (FAILED_PRECONDITION).
+- [x] `UpdateEvent`: whole event/series, or one occurrence (first change
+      creates an exception with `Calendar::createException`, later ones
+      change it). Field masks; time fields go together; rrule only for whole
+      events.
+- [x] `DeleteEvent`: whole series with its exceptions, or one occurrence
+      (EXDATE on the series + its exception removed).
+- [x] `TodoService`: list (sorted: open first, due, priority), create,
+      update, complete (repeating to-dos advance), delete.
+- [x] Revisions: bridge pre-check (ABORTED) plus Akonadi's own check on
+      modify (`[LLCONFLICT]` → ABORTED); `ItemModifyJob`'s automatic
+      conflict handling (a dialog) disabled. Delete is checked against the
+      bridge's copy only (documented in calendar.proto).
+- [x] `CalendarStore` shared by both services; writes update the cache at
+      once (read-your-writes); the cache ignores notifications older than
+      what it holds (late sync notifications overwrote fresh writes).
+- [x] Tests: `incidenceedit_test` (no Akonadi), `writes_test` (gRPC against
+      an isolated Akonadi). All four suites pass 6/6 runs.
+
+HMI (`pim-calendar`, commit 72d5f2b):
+
+- [x] Client + `RemoteCalendarRepository` writes, `RemoteTodoRepository`,
+      `PimChangeStream` (one shared WatchChanges stream).
+- [x] Event editor saves through the bridge (name; times if entered; one
+      occurrence of a repeating event) and reports success/failure.
+- [x] `TodoListScreen`: SmoothScroll list; tick to complete, "New To-do…"
+      (keyboard), "Show completed". Calendar → Todo List opens it (the menu
+      entry had an empty handler).
+- [x] Debug window: create/update/delete events (scope, fields), to-dos,
+      `calendars()`/`defaultEventCalendar()`.
+- [x] Checked end to end on a virtual X display against `run-dev.sh
+      --test-calendar`: create/update/delete event, create/complete to-do,
+      to-do screen with knob and mouse.
+
+Known issues / later:
+
+- [ ] SmoothScroll moves the knob cursor back to the first entry whenever
+      the list's data changes (e.g. after ticking a to-do). Cause: its
+      subcompose slot IDs are `index + maxAllocatedIndex`, so every update
+      re-creates all entries, and `AllocatedIdManager.removeId()` resets the
+      cursor (`if (true)`). Shared widget code; not changed.
+- [ ] `ScrollMenu` always adds a page counter row, ignoring
+      `isPageCountItemVisible` (found before switching the to-do list to
+      SmoothScroll).
+- [ ] Editor: no delete button, no "this occurrence or the whole series"
+      choice (saves this occurrence), all-day events become timed if their
+      times are changed in it.
+- [ ] `TodoItemEditorScreen` is still a stub (to-dos can be created and
+      ticked from the list; editing them is debug-window only).
 
 ## Phase 5: accounts, OAuth, secrets
 
