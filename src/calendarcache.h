@@ -42,6 +42,18 @@ public:
     QList<IncidenceRef> incidences(qint64 collectionId) const;
     bool isLoaded(qint64 collectionId) const;
 
+    // After the bridge's own writes: store/forget an item right away, so the
+    // next query sees the change before the monitor reports it. No-ops for
+    // collections that aren't loaded.
+    void put(qint64 collectionId, const Akonadi::Item &item)
+    {
+        store(collectionId, item);
+    }
+    void forget(qint64 collectionId, qint64 itemId)
+    {
+        remove(collectionId, itemId);
+    }
+
 Q_SIGNALS:
     // Calendars added, removed, renamed, recoloured...
     void calendarsChanged();

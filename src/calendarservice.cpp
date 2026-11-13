@@ -1,19 +1,14 @@
 #include "calendarservice.h"
 
 #include "akonadiutil.h"
+#include "incidenceedit.h"
 #include "occurrences.h"
 
-#include <Akonadi/AgentManager>
-#include <Akonadi/CollectionColorAttribute>
-#include <Akonadi/CollectionFetchJob>
-#include <Akonadi/CollectionFetchScope>
-#include <Akonadi/ItemFetchJob>
-#include <Akonadi/ItemFetchScope>
 #include <KCalUtils/IncidenceFormatter>
+#include <KCalendarCore/Calendar>
 #include <KCalendarCore/Event>
 #include <KCalendarCore/ICalFormat>
 #include <KCalendarCore/RecurrenceRule>
-#include <KCalendarCore/Todo>
 
 #include <QLoggingCategory>
 
@@ -26,59 +21,6 @@ namespace e39pim {
 namespace {
 
 constexpr qint64 MaxRangeDays = 366;
-const QString GenericCalendarMimeType = QStringLiteral("text/calendar");
-
-bool holdsEvents(const Akonadi::Collection &c)
-{
-    const auto types = c.contentMimeTypes();
-    return types.contains(KCalendarCore::Event::eventMimeType()) || types.contains(GenericCalendarMimeType);
-}
-
-bool holdsTodos(const Akonadi::Collection &c)
-{
-    const auto types = c.contentMimeTypes();
-    return types.contains(KCalendarCore::Todo::todoMimeType()) || types.contains(GenericCalendarMimeType);
-}
-
-bool isReadOnly(const Akonadi::Collection &c)
-{
-    const auto rights = c.rights();
-    return !(rights & Akonadi::Collection::CanChangeItem) || !(rights & Akonadi::Collection::CanCreateItem);
-}
-
-uint32_t calendarColor(const Akonadi::Collection &c)
-{
-    if (const auto *attr = c.attribute<Akonadi::CollectionColorAttribute>(); attr && attr->color().isValid()) {
-        return toArgb(attr->color());
-    }
-    return paletteColor(c.id());
-}
-
-uint32_t incidenceColor(const KCalendarCore::Incidence::Ptr &incidence, uint32_t fallback)
-{
-    const QColor color(incidence->color());
-    return color.isValid() ? toArgb(color) : fallback;
-}
-
-// The zone a request asks for; nullopt if the name is unknown.
-std::optional<QTimeZone> requestZone(const std::string &name)
-{
-    if (name.empty()) {
-        return QTimeZone::systemTimeZone();
-    }
-    QTimeZone zone(QByteArray::fromStdString(name));
-    if (!zone.isValid()) {
-        return std::nullopt;
-    }
-    return zone;
-}
-
-void setDate(v1::Date *out, const QDate &date)
-{
-    out->set_year(date.year());
-    out->set_month(date.month());
-    out->set_day(date.day());
-}
 
 QString zoneName(const QDateTime &dt)
 {
@@ -188,75 +130,64 @@ void fillEvent(v1::Event *out, const Occurrence &o, const KCalendarCore::Event::
     out->set_url(event->url().toString().toStdString());
 }
 
+// The event as one occurrence-like whole: its own times; exceptions keep
+// their recurrence ID.
+Occurrence wholeEvent(const KCalendarCore::Event::Ptr &event, const IncidenceRef &ref, qint64 seriesItemId, const QTimeZone &zone)
+{
+    Occurrence o = singleOccurrence(event, ref, seriesItemId, zone);
+    if (event->hasRecurrenceId()) {
+        o.recurring = true;
+        o.recurrenceId = recurrenceIdFor(event->recurrenceId(), event->allDay(), zone);
+    }
+    return o;
+}
+
+grpc::Status failedPrecondition(const QString &message)
+{
+    return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, message.toStdString());
+}
+
+KCalendarCore::Event::Ptr cloneEvent(const KCalendarCore::Incidence::Ptr &incidence)
+{
+    return KCalendarCore::Event::Ptr(static_cast<KCalendarCore::Event *>(incidence->clone()));
+}
+
 } // namespace
 
-CalendarService::CalendarService(QObject *parent)
+CalendarService::CalendarService(CalendarStore &store, QObject *parent)
     : QObject(parent)
+    , m_store(store)
 {
     m_coalesce.setSingleShot(true);
     m_coalesce.setInterval(CoalesceMs);
     connect(&m_coalesce, &QTimer::timeout, this, &CalendarService::flushNotices);
 
     // Changes are only collected while someone watches: a new watcher gets
-    // `ready` (query now) first, so older changes mean nothing to it. The
-    // timer is only started if it isn't running, so during a long sync
-    // notices still go out every CoalesceMs.
-    connect(&m_cache, &CalendarCache::calendarsChanged, this, [this] {
-        if (m_watchers.empty()) {
-            return;
-        }
-        m_calendarsChanged = true;
-        if (!m_coalesce.isActive()) {
-            m_coalesce.start();
+    // `ready` (query now) first, so older changes mean nothing to it.
+    auto &cache = m_store.cache();
+    connect(&cache, &CalendarCache::calendarsChanged, this, [this] {
+        if (!m_watchers.empty()) {
+            m_calendarsChanged = true;
+            queueNotice();
         }
     });
-    connect(&m_cache, &CalendarCache::eventsChanged, this, &CalendarService::queueEventsChanged);
-    connect(&m_cache, &CalendarCache::todosChanged, this, [this](qint64 collectionId) {
-        if (m_watchers.empty()) {
-            return;
-        }
-        m_todosChanged.insert(collectionId);
-        if (!m_coalesce.isActive()) {
-            m_coalesce.start();
+    connect(&cache, &CalendarCache::eventsChanged, this, &CalendarService::queueEventsChanged);
+    connect(&cache, &CalendarCache::todosChanged, this, [this](qint64 collectionId) {
+        if (!m_watchers.empty()) {
+            m_todosChanged.insert(collectionId);
+            queueNotice();
         }
     });
 }
 
-void CalendarService::fetchCalendars(CalendarsDone done)
-{
-    if (auto status = akonadiAvailable(); !status.ok()) {
-        done(status, {});
-        return;
-    }
-    auto *job = new Akonadi::CollectionFetchJob(Akonadi::Collection::root(), Akonadi::CollectionFetchJob::Recursive, this);
-    job->fetchScope().setContentMimeTypes({KCalendarCore::Event::eventMimeType(), KCalendarCore::Todo::todoMimeType(), GenericCalendarMimeType});
-    job->fetchScope().setListFilter(Akonadi::CollectionFetchScope::NoFilter);
-    connect(job, &KJob::result, this, [job, done = std::move(done)] {
-        if (job->error()) {
-            done(jobStatus(job), {});
-            return;
-        }
-        Calendars result;
-        const auto collections = job->collections();
-        for (const auto &c : collections) {
-            if (!c.isVirtual() && (holdsEvents(c) || holdsTodos(c))) {
-                result.collections.append(c);
-            }
-        }
-        const auto instances = Akonadi::AgentManager::self()->instances();
-        for (const auto &instance : instances) {
-            result.accountNames.insert(instance.identifier(), instance.name());
-        }
-        done(grpc::Status::OK, std::move(result));
-    });
-}
+// --- Reading -----------------------------------------------------------------
 
 grpc::ServerUnaryReactor *CalendarService::ListCalendars(grpc::CallbackServerContext *context,
                                                          const v1::ListCalendarsRequest * /*request*/,
                                                          v1::ListCalendarsResponse *response)
 {
     return onQt(context, [this, response](UnaryCall call) {
-        fetchCalendars([response, call](grpc::Status status, Calendars calendars) {
+        m_store.fetchCalendars([response, call](grpc::Status status, CalendarStore::Calendars calendars) {
             if (!status.ok()) {
                 call.finish(status);
                 return;
@@ -325,7 +256,7 @@ void CalendarService::listEvents(const v1::ListEventsRequest *request, v1::ListE
         wanted.insert(*parsed);
     }
 
-    fetchCalendars([this, response, call, start, end, zone = *zone, wanted](grpc::Status status, Calendars calendars) {
+    m_store.fetchCalendars([this, response, call, start, end, zone = *zone, wanted](grpc::Status status, CalendarStore::Calendars calendars) {
         if (!status.ok()) {
             call.finish(status);
             return;
@@ -342,7 +273,7 @@ void CalendarService::listEvents(const v1::ListEventsRequest *request, v1::ListE
                 return;
             }
         }
-        m_cache.load(selected.keys(), [this, response, call, start, end, zone, selected](grpc::Status status) {
+        m_store.cache().load(selected.keys(), [this, response, call, start, end, zone, selected](grpc::Status status) {
             if (!status.ok()) {
                 call.finish(status);
                 return;
@@ -353,7 +284,7 @@ void CalendarService::listEvents(const v1::ListEventsRequest *request, v1::ListE
             };
             QList<Entry> all;
             for (auto it = selected.cbegin(); it != selected.cend(); ++it) {
-                const auto occurrences = expandEvents(m_cache.incidences(it.key()), start, end, zone);
+                const auto occurrences = expandEvents(m_store.cache().incidences(it.key()), start, end, zone);
                 for (const auto &o : occurrences) {
                     all.append({o, it.key()});
                 }
@@ -395,90 +326,316 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
         return;
     }
     const QDateTime recurrenceId = request->has_recurrence_id() ? fromTimestamp(request->recurrence_id()) : QDateTime();
-    if (auto status = akonadiAvailable(); !status.ok()) {
-        call.finish(status);
-        return;
-    }
 
-    // Which calendar is it in? Then work from that calendar's cache (the
-    // event's exceptions are items of their own there).
-    auto *job = new Akonadi::ItemFetchJob(Akonadi::Item(*itemId), this);
-    // Without this the item's parentCollection() is a placeholder (ID -3).
-    job->fetchScope().setAncestorRetrieval(Akonadi::ItemFetchScope::Parent);
-    connect(job, &KJob::result, this, [this, job, response, call, itemId = *itemId, zone = *zone, recurrenceId] {
-        if (job->error() || job->items().isEmpty()) {
-            qCDebug(lcCalendar) << "GetEvent" << itemId << "fetch:" << job->errorString();
+    m_store.locate(*itemId, QStringLiteral("event"), [response, call, itemId = *itemId, zone = *zone, recurrenceId](grpc::Status status, CalendarStore::Located located) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        if (located.ref.incidence->type() != KCalendarCore::Incidence::TypeEvent) {
             call.finish(notFound(QStringLiteral("no event %1").arg(itemId)));
             return;
         }
-        const qint64 collectionId = job->items().first().parentCollection().id();
-        qCDebug(lcCalendar) << "GetEvent" << itemId << "is in collection" << collectionId;
-        fetchCalendars([this, response, call, itemId, zone, recurrenceId, collectionId](grpc::Status status, Calendars calendars) {
-            if (!status.ok()) {
+        const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
+        if (!recurrenceId.isValid()) {
+            fillEvent(response, wholeEvent(series, located.ref, located.ref.itemId, zone), series, located.calendar);
+            call.finish();
+            return;
+        }
+        // One occurrence: its exception if there is one, else the series at
+        // that time.
+        if (const auto exception = located.exceptionFor(recurrenceId, zone)) {
+            Occurrence o = singleOccurrence(exception->incidence.staticCast<KCalendarCore::Event>(), *exception, located.ref.itemId, zone);
+            o.recurring = true;
+            o.recurrenceId = recurrenceId;
+            fillEvent(response, o, series, located.calendar);
+            call.finish();
+            return;
+        }
+        const QDateTime time = seriesTimeFor(series, recurrenceId, zone);
+        if (!time.isValid()) {
+            call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(itemId).arg(recurrenceId.toString(Qt::ISODate))));
+            return;
+        }
+        fillEvent(response, seriesOccurrence(series, located.ref, time, zone), series, located.calendar);
+        call.finish();
+    });
+}
+
+// --- Writing -----------------------------------------------------------------
+
+grpc::ServerUnaryReactor *CalendarService::CreateEvent(grpc::CallbackServerContext *context,
+                                                       const v1::CreateEventRequest *request,
+                                                       v1::Event *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        createEvent(request, response, call);
+    });
+}
+
+void CalendarService::createEvent(const v1::CreateEventRequest *request, v1::Event *response, UnaryCall call)
+{
+    const auto calendarId = fromApiId(request->calendar_id());
+    if (!calendarId) {
+        call.finish(notFound(QStringLiteral("no calendar %1").arg(QString::fromStdString(request->calendar_id()))));
+        return;
+    }
+    const QTimeZone zone = QTimeZone::systemTimeZone();
+    grpc::Status error;
+    const auto event = newEvent(request->event(), zone, &error);
+    if (!event) {
+        call.finish(error);
+        return;
+    }
+
+    m_store.fetchCalendars([this, response, call, calendarId = *calendarId, event = *event, zone](grpc::Status status, CalendarStore::Calendars calendars) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        const auto calendar = calendars.find(calendarId);
+        if (!calendar) {
+            call.finish(notFound(QStringLiteral("no calendar %1").arg(calendarId)));
+            return;
+        }
+        if (!holdsEvents(*calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 holds no events").arg(calendarId)));
+            return;
+        }
+        if (isReadOnly(*calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(calendarId)));
+            return;
+        }
+        m_store.create(*calendar, event, [response, call, event, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
+            if (status.ok()) {
+                fillEvent(response, wholeEvent(event, ref, ref.itemId, zone), event, calendar);
+            }
+            call.finish(status);
+        });
+    });
+}
+
+grpc::ServerUnaryReactor *CalendarService::UpdateEvent(grpc::CallbackServerContext *context,
+                                                       const v1::UpdateEventRequest *request,
+                                                       v1::Event *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        updateEvent(request, response, call);
+    });
+}
+
+void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Event *response, UnaryCall call)
+{
+    const v1::Event &in = request->event();
+    const auto itemId = fromApiId(in.event_id());
+    if (!itemId) {
+        call.finish(notFound(QStringLiteral("no event %1").arg(QString::fromStdString(in.event_id()))));
+        return;
+    }
+    grpc::Status error;
+    auto fields = eventFields(request->update_mask(), &error);
+    if (!fields) {
+        call.finish(error);
+        return;
+    }
+    const bool oneOccurrence = in.has_recurrence_id();
+    const bool rruleNamed = request->update_mask().paths_size() > 0 && fields->rrule;
+    if (oneOccurrence && rruleNamed) {
+        call.finish(invalidArgument(QStringLiteral("rrule can't be changed for one occurrence")));
+        return;
+    }
+    const QDateTime recurrenceId = oneOccurrence ? fromTimestamp(in.recurrence_id()) : QDateTime();
+    const QTimeZone zone = QTimeZone::systemTimeZone();
+
+    m_store.locate(*itemId, QStringLiteral("event"), [this, request, response, call, fields = *fields, rruleNamed, recurrenceId, zone](grpc::Status status, CalendarStore::Located located) mutable {
+        const v1::Event &in = request->event();
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        if (located.ref.incidence->type() != KCalendarCore::Incidence::TypeEvent) {
+            call.finish(notFound(QStringLiteral("no event %1").arg(located.ref.itemId)));
+            return;
+        }
+        if (isReadOnly(located.calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(located.calendar.id())));
+            return;
+        }
+        const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
+        const Akonadi::Collection calendar = located.calendar;
+        const qint64 seriesId = located.ref.itemId;
+
+        // Writes `changed` (an existing item) and answers with it.
+        auto modify = [this, response, call, calendar, zone](const IncidenceRef &target, qint64 seriesItemId, const KCalendarCore::Event::Ptr &changed,
+                                                              const KCalendarCore::Event::Ptr &seriesEvent, const QDateTime &recurrenceId, qint64 revision) {
+            m_store.modify(calendar.id(), target.itemId, revision, changed,
+                           [response, call, calendar, zone, seriesItemId, changed, seriesEvent, recurrenceId](grpc::Status status, IncidenceRef ref) {
+                               if (status.ok()) {
+                                   Occurrence o = wholeEvent(changed, ref, seriesItemId, zone);
+                                   if (recurrenceId.isValid()) {
+                                       o.recurrenceId = recurrenceId;
+                                   }
+                                   fillEvent(response, o, seriesEvent ? seriesEvent : changed, calendar);
+                               }
+                               call.finish(status);
+                           });
+        };
+
+        if (!recurrenceId.isValid()) {
+            // The whole event (or series).
+            if (series->hasRecurrenceId()) {
+                // An exception's own item: it can't have a rule of its own.
+                if (rruleNamed) {
+                    call.finish(invalidArgument(QStringLiteral("rrule can't be changed for one occurrence")));
+                    return;
+                }
+                fields.rrule = false;
+            }
+            if (auto status = checkRevision(located.ref, in.revision()); !status.ok()) {
                 call.finish(status);
                 return;
             }
-            const auto it = std::find_if(calendars.collections.cbegin(), calendars.collections.cend(), [collectionId](const auto &c) {
-                return c.id() == collectionId;
-            });
-            if (it == calendars.collections.cend()) {
-                call.finish(notFound(QStringLiteral("no event %1").arg(itemId)));
+            auto changed = cloneEvent(series);
+            if (auto status = applyEvent(in, fields, changed, zone); !status.ok()) {
+                call.finish(status);
                 return;
             }
-            const Akonadi::Collection calendar = *it;
-            m_cache.load({collectionId}, [this, response, call, itemId, zone, recurrenceId, calendar](grpc::Status status) {
-                if (!status.ok()) {
-                    call.finish(status);
-                    return;
-                }
-                const auto refs = m_cache.incidences(calendar.id());
-                const auto refIt = std::find_if(refs.cbegin(), refs.cend(), [itemId](const IncidenceRef &r) {
-                    return r.itemId == itemId;
-                });
-                if (refIt == refs.cend() || refIt->incidence->type() != KCalendarCore::Incidence::TypeEvent) {
-                    call.finish(notFound(QStringLiteral("no event %1").arg(itemId)));
-                    return;
-                }
-                const IncidenceRef &ref = *refIt;
-                const auto series = ref.incidence.staticCast<KCalendarCore::Event>();
+            modify(located.ref, seriesId, changed, nullptr, {}, in.revision());
+            return;
+        }
 
-                if (!recurrenceId.isValid()) {
-                    Occurrence o = singleOccurrence(series, ref, ref.itemId, zone);
-                    if (series->hasRecurrenceId()) { // asked for an exception's own item
-                        o.recurring = true;
-                        o.recurrenceId = recurrenceIdFor(series->recurrenceId(), series->allDay(), zone);
-                    }
-                    fillEvent(response, o, series, calendar);
-                    call.finish();
-                    return;
-                }
+        // One occurrence of a series.
+        fields.rrule = false;
+        if (!series->recurs()) {
+            call.finish(notFound(QStringLiteral("event %1 doesn't repeat").arg(seriesId)));
+            return;
+        }
+        if (const auto exception = located.exceptionFor(recurrenceId, zone)) {
+            if (auto status = checkRevision(*exception, in.revision()); !status.ok()) {
+                call.finish(status);
+                return;
+            }
+            auto changed = cloneEvent(exception->incidence);
+            if (auto status = applyEvent(in, fields, changed, zone); !status.ok()) {
+                call.finish(status);
+                return;
+            }
+            modify(*exception, seriesId, changed, series, recurrenceId, in.revision());
+            return;
+        }
+        // No exception yet: the occurrence's revision is the series'.
+        if (auto status = checkRevision(located.ref, in.revision()); !status.ok()) {
+            call.finish(status);
+            return;
+        }
+        const QDateTime time = seriesTimeFor(series, recurrenceId, zone);
+        if (!time.isValid()) {
+            call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(seriesId).arg(recurrenceId.toString(Qt::ISODate))));
+            return;
+        }
+        auto exception = KCalendarCore::Calendar::createException(series, time).staticCast<KCalendarCore::Event>();
+        if (auto status = applyEvent(in, fields, exception, zone); !status.ok()) {
+            call.finish(status);
+            return;
+        }
+        m_store.create(calendar, exception, [response, call, calendar, zone, seriesId, exception, series, recurrenceId](grpc::Status status, IncidenceRef ref) {
+            if (status.ok()) {
+                Occurrence o = singleOccurrence(exception, ref, seriesId, zone);
+                o.recurring = true;
+                o.recurrenceId = recurrenceId;
+                fillEvent(response, o, series, calendar);
+            }
+            call.finish(status);
+        });
+    });
+}
 
-                // One occurrence: its exception if there is one, else the
-                // series at that time.
-                for (const auto &other : refs) {
-                    if (other.incidence->type() == KCalendarCore::Incidence::TypeEvent && other.incidence->uid() == series->uid()
-                        && other.incidence->hasRecurrenceId()
-                        && recurrenceIdFor(other.incidence->recurrenceId(), series->allDay(), zone) == recurrenceId) {
-                        const auto exception = other.incidence.staticCast<KCalendarCore::Event>();
-                        Occurrence o = singleOccurrence(exception, other, ref.itemId, zone);
-                        o.recurring = true;
-                        o.recurrenceId = recurrenceId;
-                        fillEvent(response, o, series, calendar);
-                        call.finish();
-                        return;
-                    }
+grpc::ServerUnaryReactor *CalendarService::DeleteEvent(grpc::CallbackServerContext *context,
+                                                       const v1::DeleteEventRequest *request,
+                                                       google::protobuf::Empty * /*response*/)
+{
+    return onQt(context, [this, request](UnaryCall call) {
+        deleteEvent(request, call);
+    });
+}
+
+void CalendarService::deleteEvent(const v1::DeleteEventRequest *request, UnaryCall call)
+{
+    const auto itemId = fromApiId(request->event_id());
+    if (!itemId) {
+        call.finish(notFound(QStringLiteral("no event %1").arg(QString::fromStdString(request->event_id()))));
+        return;
+    }
+    const QDateTime recurrenceId = request->has_recurrence_id() ? fromTimestamp(request->recurrence_id()) : QDateTime();
+    const qint64 revision = request->revision();
+    const QTimeZone zone = QTimeZone::systemTimeZone();
+
+    m_store.locate(*itemId, QStringLiteral("event"), [this, call, recurrenceId, revision, zone](grpc::Status status, CalendarStore::Located located) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        if (located.ref.incidence->type() != KCalendarCore::Incidence::TypeEvent) {
+            call.finish(notFound(QStringLiteral("no event %1").arg(located.ref.itemId)));
+            return;
+        }
+        if (isReadOnly(located.calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(located.calendar.id())));
+            return;
+        }
+        const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
+        const qint64 calendarId = located.calendar.id();
+
+        if (!recurrenceId.isValid()) {
+            // The whole event; for a series also its exceptions.
+            if (auto status = checkRevision(located.ref, revision); !status.ok()) {
+                call.finish(status);
+                return;
+            }
+            QList<qint64> ids{located.ref.itemId};
+            if (!series->hasRecurrenceId()) {
+                for (const auto &other : located.sameUid()) {
+                    ids.append(other.itemId);
                 }
-                const QDateTime time = seriesTimeFor(series, recurrenceId, zone);
-                if (!time.isValid()) {
-                    call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(itemId).arg(recurrenceId.toString(Qt::ISODate))));
-                    return;
-                }
-                fillEvent(response, seriesOccurrence(series, ref, time, zone), series, calendar);
-                call.finish();
+            }
+            m_store.remove(calendarId, ids, [call](grpc::Status status) {
+                call.finish(status);
+            });
+            return;
+        }
+
+        // One occurrence: EXDATE on the series, and its exception (if any)
+        // removed. Its revision is the exception's if there is one.
+        if (!series->recurs()) {
+            call.finish(notFound(QStringLiteral("event %1 doesn't repeat").arg(located.ref.itemId)));
+            return;
+        }
+        const auto exception = located.exceptionFor(recurrenceId, zone);
+        if (auto status = checkRevision(exception ? *exception : located.ref, revision); !status.ok()) {
+            call.finish(status);
+            return;
+        }
+        const QDateTime time = seriesTimeFor(series, recurrenceId, zone);
+        if (!time.isValid()) {
+            call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(located.ref.itemId).arg(recurrenceId.toString(Qt::ISODate))));
+            return;
+        }
+        auto changed = cloneEvent(series);
+        excludeOccurrence(changed, time);
+        const std::optional<qint64> exceptionId = exception ? std::optional(exception->itemId) : std::nullopt;
+        m_store.modify(calendarId, located.ref.itemId, located.ref.revision, changed, [this, call, calendarId, exceptionId](grpc::Status status, IncidenceRef) {
+            if (!status.ok() || !exceptionId) {
+                call.finish(status);
+                return;
+            }
+            m_store.remove(calendarId, {*exceptionId}, [call](grpc::Status status) {
+                call.finish(status);
             });
         });
     });
 }
+
+// --- Change notices ------------------------------------------------------------
 
 grpc::ServerWriteReactor<v1::ChangeNotice> *CalendarService::WatchChanges(grpc::CallbackServerContext * /*context*/,
                                                                          const v1::WatchChangesRequest * /*request*/)
@@ -495,6 +652,15 @@ grpc::ServerWriteReactor<v1::ChangeNotice> *CalendarService::WatchChanges(grpc::
     });
 }
 
+void CalendarService::queueNotice()
+{
+    // Only if it isn't running: during a long sync, notices still go out
+    // every CoalesceMs.
+    if (!m_coalesce.isActive()) {
+        m_coalesce.start();
+    }
+}
+
 void CalendarService::queueEventsChanged(qint64 collectionId, const QDateTime &start, const QDateTime &end)
 {
     if (m_watchers.empty()) {
@@ -507,9 +673,7 @@ void CalendarService::queueEventsChanged(qint64 collectionId, const QDateTime &s
         span.start = span.start.isValid() ? std::min(span.start, start) : start;
         span.end = span.end.isValid() ? std::max(span.end, end) : end;
     }
-    if (!m_coalesce.isActive()) {
-        m_coalesce.start();
-    }
+    queueNotice();
 }
 
 void CalendarService::flushNotices()

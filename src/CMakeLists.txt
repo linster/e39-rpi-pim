@@ -19,10 +19,13 @@ add_library(e39pim_core STATIC
     akonadiutil.cpp
     calendarcache.cpp
     calendarservice.cpp
+    calendarstore.cpp
     grpcserver.cpp
+    incidenceedit.cpp
     occurrences.cpp
     resources.cpp
     statusservice.cpp
+    todoservice.cpp
 )
 target_include_directories(e39pim_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(e39pim_core

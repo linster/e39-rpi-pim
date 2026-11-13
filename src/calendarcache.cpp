@@ -216,7 +216,14 @@ KCalendarCore::Incidence::Ptr CalendarCache::store(qint64 collectionId, const Ak
         it->stale = true;
         return {};
     }
-    KCalendarCore::Incidence::Ptr before = it->items.value(item.id()).incidence;
+    const auto existing = it->items.constFind(item.id());
+    KCalendarCore::Incidence::Ptr before = existing != it->items.cend() ? existing->incidence : nullptr;
+    // Notifications can arrive late (e.g. from a sync before the bridge's
+    // own write was cached): never replace a newer version with an older one.
+    if (existing != it->items.cend() && item.revision() < existing->revision) {
+        qCDebug(lcCache) << "Ignoring revision" << item.revision() << "of item" << item.id() << "(have" << existing->revision << ")";
+        return before;
+    }
     if (auto incidence = incidenceOf(item)) {
         it->items.insert(item.id(), IncidenceRef{item.id(), item.revision(), incidence});
         m_itemCollection.insert(item.id(), collectionId);

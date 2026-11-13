@@ -1,27 +1,25 @@
 #pragma once
 
-#include "calendarcache.h"
+#include "calendarstore.h"
 #include "e39pim_api/v1/calendar.grpc.pb.h"
 #include "qtcall.h"
 
-#include <Akonadi/Collection>
-
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 #include <set>
 
 namespace e39pim {
 
-// CalendarService: calendars and events (calendar.proto). Writing events
-// comes in phase 4 (until then those RPCs answer UNIMPLEMENTED).
+// CalendarService: calendars and events (calendar.proto).
 class CalendarService final : public QObject, public v1::CalendarService::CallbackService
 {
     Q_OBJECT
 
 public:
-    explicit CalendarService(QObject *parent = nullptr);
+    explicit CalendarService(CalendarStore &store, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListCalendars(grpc::CallbackServerContext *context,
                                             const v1::ListCalendarsRequest *request,
@@ -32,6 +30,15 @@ public:
     grpc::ServerUnaryReactor *GetEvent(grpc::CallbackServerContext *context,
                                        const v1::GetEventRequest *request,
                                        v1::Event *response) override;
+    grpc::ServerUnaryReactor *CreateEvent(grpc::CallbackServerContext *context,
+                                          const v1::CreateEventRequest *request,
+                                          v1::Event *response) override;
+    grpc::ServerUnaryReactor *UpdateEvent(grpc::CallbackServerContext *context,
+                                          const v1::UpdateEventRequest *request,
+                                          v1::Event *response) override;
+    grpc::ServerUnaryReactor *DeleteEvent(grpc::CallbackServerContext *context,
+                                          const v1::DeleteEventRequest *request,
+                                          google::protobuf::Empty *response) override;
     grpc::ServerWriteReactor<v1::ChangeNotice> *WatchChanges(grpc::CallbackServerContext *context,
                                                             const v1::WatchChangesRequest *request) override;
 
@@ -40,21 +47,17 @@ public:
     static constexpr int CoalesceMs = 300;
 
 private:
-    // Collections holding events and/or to-dos, with their account names.
-    struct Calendars {
-        QList<Akonadi::Collection> collections;
-        QHash<QString, QString> accountNames; // resource identifier -> name
-    };
-    using CalendarsDone = std::function<void(grpc::Status, Calendars)>;
-    void fetchCalendars(CalendarsDone done);
-
     void listEvents(const v1::ListEventsRequest *request, v1::ListEventsResponse *response, UnaryCall call);
     void getEvent(const v1::GetEventRequest *request, v1::Event *response, UnaryCall call);
+    void createEvent(const v1::CreateEventRequest *request, v1::Event *response, UnaryCall call);
+    void updateEvent(const v1::UpdateEventRequest *request, v1::Event *response, UnaryCall call);
+    void deleteEvent(const v1::DeleteEventRequest *request, UnaryCall call);
 
     void queueEventsChanged(qint64 collectionId, const QDateTime &start, const QDateTime &end);
+    void queueNotice();
     void flushNotices();
 
-    CalendarCache m_cache;
+    CalendarStore &m_store;
 
     std::set<StreamWriter<v1::ChangeNotice> *> m_watchers;
     QTimer m_coalesce;

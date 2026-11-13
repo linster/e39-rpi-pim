@@ -65,6 +65,7 @@ class CalendarServiceTest : public QObject
 private:
     QTemporaryDir m_dir;
     Akonadi::AgentInstance m_resource;
+    std::unique_ptr<CalendarStore> m_store;
     std::unique_ptr<CalendarService> m_service;
     std::unique_ptr<GrpcServer> m_server;
     std::unique_ptr<v1::CalendarService::Stub> m_stub;
@@ -135,7 +136,8 @@ private Q_SLOTS:
         auto *sync = new Akonadi::ResourceSynchronizationJob(m_resource);
         QVERIFY2(sync->exec(), qPrintable(sync->errorString()));
 
-        m_service = std::make_unique<CalendarService>();
+        m_store = std::make_unique<CalendarStore>();
+        m_service = std::make_unique<CalendarService>(*m_store);
         m_server = std::make_unique<GrpcServer>();
         m_server->addService(m_service.get());
         QVERIFY(m_server->start(QStringLiteral("127.0.0.1:0")));
@@ -285,6 +287,13 @@ private Q_SLOTS:
 
     void watchChanges()
     {
+        // Let notifications from the initial sync (they arrive late) pass
+        // first: during a sync, notices are merged and the range of a change
+        // can't be checked.
+        QSignalSpy activity(&m_store->cache(), &CalendarCache::eventsChanged);
+        while (activity.wait(1000)) {
+        }
+
         // Read the stream on a thread of its own.
         grpc::ClientContext context;
         std::mutex mutex;

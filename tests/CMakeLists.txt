@@ -10,6 +10,11 @@ ecm_add_test(occurrences_test.cpp
 )
 target_compile_definitions(occurrences_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
 
+ecm_add_test(incidenceedit_test.cpp
+    TEST_NAME incidenceedit_test
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+
 # Tests against an isolated Akonadi: akonaditest starts a private D-Bus and
 # Akonadi (environment: unittestenv/config.xml) and runs the test in it.
 # CTest name: akonadi-sqlite-<name>. From KPimAkonadiMacros.cmake (comes
@@ -22,3 +27,10 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 target_compile_definitions(calendarservice_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
+add_akonadi_isolated_test(
+    SOURCE writes_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(writes_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")

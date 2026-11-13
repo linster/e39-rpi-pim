@@ -5,6 +5,7 @@
 #include "grpcserver.h"
 #include "resources.h"
 #include "statusservice.h"
+#include "todoservice.h"
 
 #include <Akonadi/ServerManager>
 
@@ -111,10 +112,13 @@ int main(int argc, char *argv[])
     qCInfo(lcMain) << "e39pim-bridge" << E39PIM_VERSION << "starting";
 
     e39pim::StatusService statusService;
-    e39pim::CalendarService calendarService;
+    e39pim::CalendarStore calendarStore;
+    e39pim::CalendarService calendarService(calendarStore);
+    e39pim::TodoService todoService(calendarStore);
     e39pim::GrpcServer server;
     server.addService(&statusService);
     server.addService(&calendarService);
+    server.addService(&todoService);
     if (!server.start(listen)) {
         return 1;
     }

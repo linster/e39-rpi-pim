@@ -2,6 +2,8 @@
 // timestamps, colours.
 #pragma once
 
+#include "e39pim_api/v1/common.pb.h"
+
 #include <grpcpp/grpcpp.h>
 
 #include <google/protobuf/timestamp.pb.h>
@@ -29,6 +31,7 @@ std::string toApiId(qint64 id);
 std::optional<qint64> fromApiId(const std::string &id);
 
 void setTimestamp(google::protobuf::Timestamp *timestamp, const QDateTime &dateTime);
+void setDate(v1::Date *out, const QDate &date);
 QDateTime fromTimestamp(const google::protobuf::Timestamp &timestamp);
 
 // 0xAARRGGBB.

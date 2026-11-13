@@ -63,6 +63,13 @@ void setTimestamp(google::protobuf::Timestamp *timestamp, const QDateTime &dateT
     timestamp->set_nanos(static_cast<int32_t>(millis * 1000000));
 }
 
+void setDate(v1::Date *out, const QDate &date)
+{
+    out->set_year(date.year());
+    out->set_month(date.month());
+    out->set_day(date.day());
+}
+
 QDateTime fromTimestamp(const google::protobuf::Timestamp &timestamp)
 {
     return QDateTime::fromMSecsSinceEpoch(timestamp.seconds() * 1000 + timestamp.nanos() / 1000000, QTimeZone::UTC);
