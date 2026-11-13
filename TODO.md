@@ -119,22 +119,44 @@ Notes for later:
 
 ## Phase 3: HMI reads real data (`~/BMW/e39-rpi`)
 
-- [ ] `makePimProtos.sh`, copied from `makeMapsProtos.sh`: copy
-      `proto/e39pim_api/v1` from `$E39_PIM_REPO` (default `~/e39-rpi-pim`)
-      and generate Java/Kotlin + grpc-kotlin stubs into
-      `composeApp/src/desktopMain/java/ca/stefanm/e39pim/v1/`.
-- [ ] PIM backend settings (host/port, default `127.0.0.1:50052`), like the
-      maps backend settings screen.
-- [ ] A client class (layered like `gui.map.repo`) with one gRPC channel.
-- [ ] `WeekViewRepo.getAgendaViewEvents` → `ListEvents` + re-query on
-      `WatchChanges`; map occurrences to `AgendaCalendarEventData`
-      (colour from the calendar).
-- [ ] `MonthViewRepo`: same, per month.
-- [ ] Error states on the screens: bridge not reachable, Akonadi not
-      running, no accounts yet (→ link to account setup).
+Branch `pim-calendar` (from `map-tile-source`, which has the gRPC client
+setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
 
-Done when: the week, month and agenda screens show `testdata/` from the dev
-container.
+- [x] `makePimProtos.sh` (copy of `makeMapsProtos.sh`); generated code in
+      `composeApp/src/desktopMain/java/ca/stefanm/e39pim/v1/`.
+- [x] Settings: `E39Config.PimConfig.Backend` (`localhost:50052`),
+      `PimBackendSettingsRepository`; editable on Calendar → Setup
+      (`CalendarSetupRootScreen`, was empty), which also shows the bridge's
+      status, Akonadi's state and the calendars.
+- [x] Client layers in `gui.pim.calendar.repo.backend`, like
+      `gui.map.repo`: `PimBackendChannel`, `CalendarGrpcClient`,
+      `CalendarMapper`, `RemoteCalendarRepository` (re-queries on
+      WatchChanges notices in range, one shared stream; retries every 10 s).
+- [x] `WeekViewRepo` (fake events gone), `MonthViewRepo` (events by day;
+      month grid draws colour chips). `AgendaCalendarEventData.eventRef`
+      carries the bridge's IDs/revision for phase 4.
+- [x] Screens `remember` the repo flows (they were re-created on every
+      recomposition, which with gRPC would mean a query per frame).
+- [x] Debug window "Calendar (PIM Bridge) Debug" (launchpad and the
+      loading window's Debug menu): settings, connection check, calendars,
+      live queries through each repo, GetEvent, raw change stream. Tested
+      against `run-dev.sh --test-calendar` on a virtual X display: queries,
+      GetEvent, notices and live re-query after a file edit all work.
+- [ ] Error states on the agenda/month screens themselves (bridge not
+      reachable, Akonadi not running, no accounts): only the Setup screen
+      and the debug window show them so far.
+- [ ] Look at the week/month screens with the test calendar (verified so
+      far through the debug window, not the screens).
+- [ ] Merge: rebase `pim-calendar` onto `master` once `map-tile-source` is
+      merged.
+
+Notes:
+
+- Gradle on this laptop: the default JDK (25.0.4.1) has a four-part version
+  that Gradle 8.9 / Kotlin can't parse; use the project's JDK:
+  `JAVA_HOME=~/.jdks/corretto-22.0.2 ./gradlew ...`.
+- `EventSplitter.splitToMultipleEvents` builds the next day with
+  `startTime.day + 1`, which breaks at the end of a month (not changed).
 
 ## Phase 4: write events and to-dos
 
