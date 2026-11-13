@@ -6,8 +6,9 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: planning.** Nothing is built yet; the work plan is in
-[`TODO.md`](TODO.md). This README describes the design the code will follow.
+**Status: phase 0 done** (base image picked, OAuth/accounts/database
+checked, gRPC API written in `proto/`). No bridge code yet; the work plan is
+in [`TODO.md`](TODO.md). This README describes the design the code follows.
 
 ## Architecture
 
@@ -65,30 +66,44 @@ tests/                 bridge tests against an isolated Akonadi (akonaditest)
 testdata/              .ics files for the local-file calendar resource
 container/             Containerfile, entrypoint, Akonadi config, xdg-open shim
 systemd/               host units (podman) for the Yocto layer to install
-scripts/               build, run, push-to-Pi helpers
+scripts/               build, run, push-to-Pi helpers (check-proto.sh exists)
 ```
 
 ## gRPC API (`e39pim.v1`)
 
-Conventions, same as the maps backend (`e39maps.v1`):
+The API is in [`proto/e39pim_api/v1/`](proto/e39pim_api/v1/); the comments
+there are the reference (semantics, errors, time handling). Conventions,
+same as the maps backend (`e39maps.v1`):
 
 - `package e39pim.v1;`, `option java_package = "ca.stefanm.e39pim.v1";`,
-  `option java_multiple_files = true;`.
+  `option java_multiple_files = true;`, plus an explicit
+  `java_outer_classname` (`CalendarProto`, ...) so generated names don't
+  clash with messages (`Account`) or with `io.grpc.Status`.
 - `v1` only gets backward-compatible changes (new fields, RPCs, enum
   values); anything else goes into `v2`.
+- IDs are opaque strings; errors are gRPC status codes, the same in every
+  service (`common.proto`: `UNAVAILABLE` = Akonadi not running, `ABORTED` =
+  revision mismatch, ...).
 - The HMI copies the files into `composeApp/src/desktopMain/proto/` and
   generates its Kotlin client with a `makePimProtos.sh`, like
   `makeMapsProtos.sh`.
 
-Services (first version; names may still change while writing them):
+`scripts/check-proto.sh` compiles them (warnings are errors). To check with
+the HMI's protoc 28.2 (downloaded by `makeMapsProtos.sh`):
 
-| Service | RPCs | Notes |
+```sh
+C=~/.cache/e39-rpi-protoc
+PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/check-proto.sh
+```
+
+| File | Service | RPCs |
 | --- | --- | --- |
-| `StatusService` | `GetStatus`, `WatchStatus` (stream) | Akonadi up/down, versions, database backend, per-account sync state and last error. |
-| `CalendarService` | `ListCalendars`, `ListEvents`, `GetEvent`, `CreateEvent`, `UpdateEvent`, `DeleteEvent`, `WatchChanges` (stream) | See "Events" below. |
-| `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo` | For `TodoListScreen`. |
-| `AccountService` | `ListAccounts`, `AddCalDavAccount`, `AddGoogleAccount`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`, `WatchAccounts` (stream) | Creates Akonadi resources and sets their options, so accounts can be added from HMI screens. |
-| `AuthService` | `WatchAuthRequests` (stream), `CancelAuth` | Asks the HMI to open an OAuth login page in its browser. |
+| `status.proto` | `StatusService` | `GetStatus`, `WatchStatus` (stream): Akonadi's state, versions, database driver. |
+| `calendar.proto` | `CalendarService` | `ListCalendars`, `ListEvents`, `GetEvent`, `CreateEvent`, `UpdateEvent`, `DeleteEvent`, `WatchChanges` (stream). See "Events" below. |
+| `todo.proto` | `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo`. For `TodoListScreen`. |
+| `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
+| `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
+| `common.proto` | | `Date`; ID and error conventions. |
 
 Contacts (and maybe mail) come later as new services in `v1`.
 
@@ -102,6 +117,9 @@ Contacts (and maybe mail) come later as new services in `v1`.
   the event's original time zone ID. All-day events: start/end dates
   (end exclusive) and `all_day = true`. This maps onto the HMI's
   `AgendaCalendarEventData` (`start`/`end` `Instant`s).
+- `ListEvents` takes the HMI's time zone, which decides which days all-day
+  events fall on and where "floating" times (no zone in the iCalendar data)
+  are. So the container's zone doesn't have to match the HMI's.
 - IDs: `event_id` is the Akonadi item ID (int64, as a string so it can
   change later); an occurrence adds `recurrence_id` (the occurrence's
   original start). `calendar_id` is the Akonadi collection ID.
@@ -122,46 +140,104 @@ Contacts (and maybe mail) come later as new services in `v1`.
 ## Accounts and OAuth
 
 Akonadi's account plugins ("resources", one process per account) normally
-use desktop setup dialogs. The car has none, so the bridge sets them up:
+use desktop setup dialogs. The car has none, so the bridge sets them up.
+What follows was checked in the KDE Gear 26.04.2 sources
+(kdepim-runtime, libkgapi, qtkeychain) during phase 0.
 
-- **CalDAV / CardDAV** (Nextcloud, Fastmail, iCloud, ...): `AddCalDavAccount(url,
-  user, app_password)` creates an `akonadi_davgroupware_resource` instance
-  (`Akonadi::AgentInstanceCreateJob`) and sets its URL and user through the
-  resource's D-Bus settings interface. The password goes to the secret store
-  (below). No browser needed. This is the first account type to support.
+The bridge creates a resource with `Akonadi::AgentInstanceCreateJob` and
+sets its options through the D-Bus interface every resource exports on
+`/Settings` (generated from its `.kcfg`, so names match the config file).
+**Passwords and tokens are not in that interface**: resources read them from
+the password store through QtKeychain, so the bridge writes them there
+itself (same library, same store), in the resource's format, then restarts
+the resource (resources cache passwords).
+
+- **CalDAV** (Nextcloud, Fastmail, iCloud, ...): no browser needed; the
+  first account type to support. `AddCalDavAccount(url, user, password)`:
+  - D-Bus `org.kde.Akonadi.davGroupware.Settings`: `remoteUrls` (a list of
+    `"<user>|CalDav|<url>"`; user `$default$` means `defaultUsername`),
+    `defaultUsername`, `refreshInterval` (minutes, default 5),
+    `displayName`.
+  - Password: QtKeychain service `Passwords`, key
+    `"<resource id>,$default$"` (e.g.
+    `akonadi_davgroupware_resource_0,$default$`), text data
+    (`resources/dav/resource/settings.cpp`).
 - **Google**: needs an OAuth login in a browser. The HMI will get a browser
-  used only for OAuth logins and Wi-Fi captive portals. The flow:
-  1. `AddGoogleAccount` creates an `akonadi_google_resource` instance and
-     starts its authentication.
-  2. The resource (libkgapi) wants to open the login URL with the desktop's
-     browser (`QDesktopServices::openUrl` → `xdg-open`). In the container,
-     `xdg-open` is a shim that hands the URL to the bridge.
-  3. The bridge sends it on `AuthService.WatchAuthRequests`; the HMI opens it
-     in its browser; the user logs in with the knob/keyboard.
-  4. Google redirects to `http://127.0.0.1:<port>/`, where the resource is
-     listening (loopback redirect). This works because the container uses
-     the host network.
-  5. The resource stores the token; `WatchAccounts` reports the account as
-     online; the HMI closes the browser.
-
-  To verify while building: that the KDE version we pick uses a loopback
-  redirect and `QDesktopServices` (not an embedded QtWebEngine view), and
-  which URL/port it uses.
-- **Exchange (EWS)**: out of scope for now; its OAuth may need QtWebEngine.
-- **Secrets**: resources store passwords and tokens through KWallet /
-  QtKeychain. The container runs a password store that works without a
-  logged-in user; which one (kwalletd6 with an empty password, or a Secret
-  Service implementation) is decided in TODO phase 5. Its data lives in the
-  persistent volume.
+  used only for OAuth logins and Wi-Fi captive portals.
+  - How libkgapi logs in (`FullAuthenticationJob`): it listens on
+    `127.0.0.1:<random port>`, builds the Google login URL with
+    `redirect_uri=http://127.0.0.1:<port>` and opens it with
+    `QDesktopServices::openUrl`. No embedded web view.
+  - But the resource has **no D-Bus call to start a login**. The first login
+    happens in its desktop setup dialog; later ones (refresh token revoked)
+    through a desktop notification with a "Log in" button. Expired access
+    tokens are refreshed without the user.
+  - So **the bridge runs the login itself**: it links libkgapi, runs
+    `KGAPI2::AuthJob` with the resource's OAuth client ID/secret and scopes,
+    and catches the URL with `QDesktopServices::setUrlHandler` (the bridge is
+    a `QGuiApplication` on the `offscreen` platform). Flow:
+    1. `AddGoogleAccount` (or `StartLogin` when an account says
+       `needs_login`) creates the resource if needed and starts the
+       `AuthJob`.
+    2. The bridge sends the URL on `AuthService.WatchAuthRequests`; the HMI
+       opens it in its browser; the user logs in with the knob/keyboard.
+    3. Google redirects to `http://127.0.0.1:<port>/`, the bridge's
+       listener. The browser runs on the Pi and the container uses the host
+       network, so 127.0.0.1 is the same for both.
+    4. The bridge stores the account in the password store the way the
+       resource does: QtKeychain service `Akonadi Google`, key = the Google
+       account's e-mail, binary data = a `QDataStream` of
+       `QMap<QString,QString>{accessToken, refreshToken, scopes}` (scopes
+       comma-separated) (`resources/google-groupware/googlesettings.cpp`).
+    5. It sets the resource's `Account` (the e-mail) over D-Bus
+       (`/Settings`), restarts the resource, and sends `AuthFinished`.
+  - The client ID/secret, scopes and storage format are kdepim-runtime
+    internals copied into the bridge; tests check them, and they're part of
+    the KDE upgrade routine (TODO "Later").
+  - As a fallback, `xdg-open` in the container is a shim that sends any URL
+    a resource opens to the bridge (`AuthRequest` without an account), so
+    nothing silently fails to open.
+  - Google refuses logins in some embedded browsers (it checks the user
+    agent; Android/iOS web views are blocked). The HMI's browser should be
+    a full browser engine with a normal user agent; test a Google login with
+    it early.
+- **Exchange (EWS)**: out of scope; its resource is the one that embeds
+  QtWebEngine for OAuth (`resources/ews/ewsclient/auth/ewsoauth.cpp`).
+- **Password store**: QtKeychain picks its backend from the desktop session
+  (none in the container), overridable with `QTKEYCHAIN_BACKEND`
+  (`libsecret`, `gnome`, `kwallet6`, ...). Plan: `QTKEYCHAIN_BACKEND=libsecret`
+  and `gnome-keyring-daemon --components=secrets` unlocked with an empty
+  password at start (~3 MB on Alpine); KWallet is the alternative. Decided
+  and tested in phase 5. Its data lives in the persistent volume.
 
 ## Packaging
 
-**Production: a podman container on the Pi.** Base image: a distribution that
-packages Akonadi and kdepim-runtime for arm64 (Alpine/postmarketOS packages
-them for Plasma Mobile phones; Debian also does). The image holds Akonadi,
-the account plugins, the password store, a D-Bus daemon and the bridge.
+**Production: a podman container on the Pi.** The image holds Akonadi, the
+account plugins, the password store, a D-Bus daemon and the bridge.
 
-- Upgrading KDE = changing the base image tag and rebuilding.
+**Base image: `alpine:3.24`** (chosen in phase 0, 2026-11-12). Both
+architectures (x86_64, aarch64) have every package we need, at the same
+versions:
+
+| | Alpine 3.24 (chosen) | Debian 13 trixie |
+| --- | --- | --- |
+| KDE Gear (akonadi, kdepim-runtime, libkgapi) | 26.04.2 | 24.12.3 |
+| KDE Frameworks (kcalendarcore, kwallet) | 6.26.0 | 6.13.0 |
+| Qt | 6.11.1 | 6.8.2 |
+| gRPC C++ / protobuf | 1.78.1 / 31.1 | 1.51.1 / 3.21 |
+
+Alpine is much more current (postmarketOS uses these packages for Plasma
+Mobile on ARM phones) and smaller per package. Debian is the fallback if musl
+causes trouble.
+
+- Upgrading KDE = changing the base image tag (`alpine:3.25`, ...) and
+  rebuilding.
+- **Disk:** `akonadi` + `kdepim-runtime` pull in 363 packages, ~1.5 GB of
+  `/usr`. kdepim-runtime depends on QtWebEngine (for EWS) and the mail
+  libraries, and `akonadi_google_resource` links QtWebEngine through
+  `KPim6WebEngineViewer` even though its login doesn't use it. Fine for a
+  start on a big SD card; to shrink it later, build kdepim-runtime in the
+  image with only the resources we use (TODO "Later").
 - Podman, not Docker: no background daemon (Docker's cost ~60–100 MB RAM).
 - Persistent state (Akonadi database and file store, resource config, secrets)
   is a volume under the `hmi` user's home, so the image can be replaced.
@@ -172,8 +248,10 @@ the account plugins, the password store, a D-Bus daemon and the bridge.
 
 **Development: the same container on the laptop** (x86-64), with the HMI
 running from the IDE and connecting to `localhost:50052`. The arm64 image is
-built with `podman build --platform linux/arm64` (QEMU user emulation) or on
-the Pi.
+built with `podman build --platform linux/arm64`, which needs QEMU user
+emulation (`qemu-user-static` + binfmt) on the laptop. It isn't set up yet
+(arm64 containers fail with "Exec format error"); the alternative is
+building on the Pi.
 
 **Later, maybe: native Yocto recipes** (`meta-qt6` + KDE's
 `yocto-meta-kf6` + our own recipes for Akonadi, kdepim-runtime, ...). The
@@ -182,12 +260,22 @@ bridge and the HMI wouldn't change, only how they're shipped.
 ### Akonadi configuration in the container
 
 - **SQLite database backend**, not MariaDB: saves ~100–200 MB of RAM and
-  copes better with the car cutting power.
+  copes better with the car cutting power. Akonadi 26.04 already defaults to
+  SQLite; the image still sets it explicitly in `akonadiserverrc`
+  (`[%General] Driver=QSQLITE`) so a packaging change can't switch it.
+  Akonadi opens SQLite in WAL mode with `synchronous=NORMAL`: a power cut
+  can lose the last transactions (re-fetched by the next sync) but doesn't
+  corrupt the database.
 - **Only the agents we use.** Akonadi starts every agent installed under
-  `share/akonadi/agents/`; the image deletes the mail agents, new-mail
-  notifier, etc., keeping the resources we support (davgroupware, google,
-  ical for tests, birthdays maybe).
-- No search indexing.
+  `/usr/share/akonadi/agents/`. Alpine's packages install 22 (mail, Kolab,
+  EWS, Open-Xchange, indexing, new-mail notifier, ...). The image keeps
+  `davgroupwareresource`, `googleresource`, `icalresource` (tests) and
+  `migrationagent`, maybe `birthdaysresource`, and deletes the rest.
+- No search indexing (`akonadiindexingagent` deleted).
+- Resources are Qt GUI programs; with no display they run on Qt's
+  `offscreen` platform (`QT_QPA_PLATFORM=offscreen`).
+- Akonadi's `akonaditest` (runs an isolated Akonadi for tests) is in
+  Alpine's `akonadi` package.
 
 ## Resource estimates (Raspberry Pi 4)
 
@@ -205,7 +293,9 @@ HMI (`~/e39-rpi-yocto/README.md`, "Memory usage").
 | Untrimmed (MariaDB, default agents) | 300–450 MB |
 
 Qt/KDE libraries are shared between the processes, so real use is lower than
-the sum. On top of the HMI's ~425 MB in use when idle that's ~550–600 MB:
+the sum. One risk: `akonadi_google_resource` links QtWebEngine (see
+"Packaging"), so loading it may cost more than other resources even though
+the login doesn't use it. Measure it. On top of the HMI's ~425 MB in use when idle that's ~550–600 MB:
 comfortable on a 2 GB Pi; on 1 GB, also cap the HMI heap (`-Xmx256m`).
 
 CPU (Cortex-A72):

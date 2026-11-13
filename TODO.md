@@ -12,32 +12,41 @@ Repos:
   another agent is working in it. Don't change it until Stefan says so;
   collect the needed changes in phase 5 instead.
 
-## Phase 0: decisions and API
+## Phase 0: decisions and API (done 2026-11-12)
 
-- [ ] Pick the container base image: a distribution with Akonadi,
-      kdepim-runtime, Qt 6, KCalendarCore and gRPC C++ (`grpc++`, protobuf)
-      packaged for amd64 **and** arm64. Candidates: Alpine stable (smaller,
-      musl, what postmarketOS uses), Debian stable (glibc). Record the
-      KDE Gear version it ships, and pin the tag.
-- [ ] Check that version's `akonadi_google_resource` (libkgapi) logs in
-      through `QDesktopServices::openUrl` + a loopback redirect, not an
-      embedded QtWebEngine view (README "Accounts and OAuth").
-- [ ] Check that Akonadi's SQLite backend is supported (and how it's
-      selected: `akonadiserverrc` `[%General] Driver=QSQLITE`).
-- [ ] Write `proto/e39pim_api/v1/`: `common.proto`, `status.proto`,
-      `calendar.proto`, `todo.proto`, `account.proto`, `auth.proto` (README
-      "gRPC API"). Comment every message and field, like `e39maps.v1`.
-- [ ] `scripts/check-proto.sh`: `protoc` compiles them (and `buf lint` if
-      it's cheap to add).
+- [x] Base image: `alpine:3.24` (KDE Gear 26.04.2, Frameworks 6.26, Qt
+      6.11.1, gRPC 1.78.1), all packages on x86_64 and aarch64. Debian
+      trixie (Gear 24.12.3, gRPC 1.51) is the fallback. README
+      "Packaging".
+- [x] Google login: libkgapi uses `QDesktopServices::openUrl` + a loopback
+      redirect on `127.0.0.1:<random port>`, no web view. **But** the
+      resource has no D-Bus call to start a login, so the bridge runs
+      `KGAPI2::AuthJob` itself and writes the tokens where the resource
+      reads them. README "Accounts and OAuth".
+- [x] CalDAV: URL/user/interval over D-Bus `/Settings`; the password isn't
+      on D-Bus, the bridge writes it with QtKeychain. README "Accounts and
+      OAuth".
+- [x] SQLite: Akonadi 26.04's default; set with `akonadiserverrc`
+      `[%General] Driver=QSQLITE`; WAL + `synchronous=NORMAL`.
+- [x] `akonaditest` is in Alpine's `akonadi` package.
+- [x] `proto/e39pim_api/v1/`: `common`, `status`, `calendar`, `todo`,
+      `account`, `auth`. Generated Java/Kotlin checked with the HMI's
+      protoc 28.2, grpc-java 1.85.1 and grpc-kotlin 1.5.0 plugins.
+- [x] `scripts/check-proto.sh` (protoc, warnings as errors). `buf lint`
+      skipped: buf isn't installed and protoc catches what matters here.
 
 ## Phase 1: dev container + bridge skeleton
 
-- [ ] `container/Containerfile`: base image + Akonadi + kdepim-runtime +
-      build deps (multi-stage: build stage with `-dev` packages, runtime
-      stage without them).
-- [ ] Remove unused agents from `share/akonadi/agents/` (mail, new-mail
-      notifier, follow-up reminder, ...). List what's left in the README.
-- [ ] `container/akonadiserverrc`: SQLite backend; no search indexing.
+- [ ] `container/Containerfile` on `alpine:3.24`: Akonadi + kdepim-runtime
+      + build deps (multi-stage: build stage with `-dev` packages, runtime
+      stage without them). Record the image size.
+- [ ] Remove unused agents from `/usr/share/akonadi/agents/`: keep
+      `davgroupwareresource`, `googleresource`, `icalresource`,
+      `migrationagent` (maybe `birthdaysresource`); delete the other 17-18
+      (README "Akonadi configuration in the container").
+- [ ] `container/akonadiserverrc`: `[%General] Driver=QSQLITE`.
+- [ ] `QT_QPA_PLATFORM=offscreen` for Akonadi, the resources and the
+      bridge (a `QGuiApplication`, for `QDesktopServices::setUrlHandler`).
 - [ ] `container/entrypoint.sh`: start `dbus-daemon --session`, the password
       store, `akonadictl start`, wait for it, then exec the bridge. Stop
       Akonadi cleanly on SIGTERM (`akonadictl stop`) so the database isn't
@@ -45,7 +54,8 @@ Repos:
 - [ ] Persistent volume: `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, the password
       store's data. Document the paths.
 - [ ] `src/`: CMake project, C++20, `find_package(Qt6 KPim6AkonadiCore
-      KF6CalendarCore gRPC Protobuf)`, `QCoreApplication` main.
+      KF6CalendarCore KPim6GAPICore Qt6Keychain gRPC Protobuf)`,
+      `QGuiApplication` main.
 - [ ] gRPC server on its own thread; hand each call to the Qt thread
       (`QMetaObject::invokeMethod`) and finish it when the Akonadi job's
       `result` signal fires. One helper for this so every RPC uses it.
@@ -121,36 +131,57 @@ container.
 
 ## Phase 5: accounts, OAuth, secrets
 
-- [ ] Password store in the container that works without a logged-in user
-      (kwalletd6 with an empty password, or a Secret Service
-      implementation). Its data in the persistent volume.
+- [ ] Password store that works without a logged-in user: try
+      `QTKEYCHAIN_BACKEND=libsecret` + `gnome-keyring-daemon
+      --components=secrets` unlocked with an empty password; KWallet if that
+      fails. Check Alpine's `qtkeychain` (it depends on a
+      `dbus:org.freedesktop.Secrets` provider: which package provides it?).
+      Data in the persistent volume; survives a container restart.
 - [ ] `AccountService.ListAccounts` / `WatchAccounts`: agent instances
       (`Akonadi::AgentManager`) with type, name, online/offline, sync
-      progress, last error.
-- [ ] `AddCalDavAccount(url, user, app_password)`: create an
-      `akonadi_davgroupware_resource` instance, set its options over its
-      D-Bus settings interface, store the password, start a sync. Test
-      against a local Radicale in the dev container.
-- [ ] `RemoveAccount`, `SetAccountOnline`, `SyncNow`.
-- [ ] `container/xdg-open`: shim that sends the URL to the bridge (a Unix
-      socket) instead of opening a browser.
+      progress, last error; `needs_login` for Google resources that report
+      being logged out.
+- [ ] `AddCalDavAccount(url, user, password)`: create an
+      `akonadi_davgroupware_resource` instance; D-Bus
+      `org.kde.Akonadi.davGroupware.Settings` on `/Settings`:
+      `remoteUrls = ["$default$|CalDav|<url>"]`, `defaultUsername`,
+      `refreshInterval`, `displayName`; password with QtKeychain (service
+      `Passwords`, key `<resource id>,$default$`, text); restart the
+      resource; sync. Test against a local Radicale in the dev container.
+- [ ] `RemoveAccount` (also deletes the keychain entries), `SetAccountOnline`,
+      `SyncNow`.
 - [ ] `AuthService.WatchAuthRequests` / `CancelAuth`.
-- [ ] `AddGoogleAccount`: create an `akonadi_google_resource` instance and
-      start its login; check the loopback redirect works from a browser on
-      the host (container on the host network).
+- [ ] `AddGoogleAccount` / `StartLogin`: the bridge runs `KGAPI2::AuthJob`
+      (client ID/secret and scopes copied from kdepim-runtime's
+      `googlesettings.cpp` / `googlescopes.cpp`), catches the login URL with
+      `QDesktopServices::setUrlHandler`, sends it as an `AuthRequest`; on
+      success writes QtKeychain service `Akonadi Google`, key = e-mail,
+      binary `QDataStream` of `QMap{accessToken, refreshToken, scopes}`;
+      sets `Account` over D-Bus; restarts the resource. Check the redirect
+      works from a browser on the host (container on the host network).
+- [ ] Test: the stored Google account is read back by the resource (catches
+      changes to kdepim-runtime's format in a KDE upgrade).
+- [ ] `container/xdg-open`: fallback shim that sends any URL a resource
+      opens to the bridge (a Unix socket) as an `AuthRequest` without an
+      account.
 - [ ] HMI: account list + add-account screens (CalDAV form via the knob
       keyboard). Google login waits for the HMI's browser (planned: used
       only for OAuth logins and Wi-Fi captive portals); until then, test
       with a desktop browser.
+- [ ] HMI browser: check Google accepts logins in it (Google blocks some
+      embedded browsers by user agent).
 
 ## Phase 6: on the Pi
 
-- [ ] Build the arm64 image (`podman build --platform linux/arm64`).
+- [ ] Build the arm64 image (`podman build --platform linux/arm64`). Needs
+      `qemu-user-static` + binfmt on the laptop (not installed: arm64
+      containers fail with "Exec format error"), or build on the Pi.
 - [ ] Run it on the Pi by hand (podman installed there temporarily, or the
       image loaded into a test build); check the HMI talks to it.
 - [ ] Measure RAM (idle, during a first sync, with 1 and 2 accounts) and
       CPU (startup, first sync, idle, a week query), as in the Yocto
-      README's "Memory usage". Replace the estimates in this README.
+      README's "Memory usage". Replace the estimates in this README. Check
+      what QtWebEngine costs the Google resource.
 - [ ] Power-cut test: pull power during a sync; Akonadi and the bridge must
       come back with no database repair needed.
 - [ ] `systemd/e39pim.service` for the host: `podman run` with host network,
@@ -172,9 +203,16 @@ container.
       the phone.
 - [ ] Reminders/alarms → HMI notifications.
 - [ ] Editing "this and following" occurrences.
+- [ ] Smaller image: build kdepim-runtime in the image with only the DAV,
+      Google and iCal resources and no QtWebEngine (Alpine's package pulls in
+      ~1.5 GB with it).
 - [ ] Native Yocto recipes instead of the container (`meta-qt6`,
       `yocto-meta-kf6`, our own recipes for Akonadi + kdepim-runtime), if
       the container's disk use or update story becomes a problem.
 - [ ] Exchange (EWS) accounts, if its OAuth works without QtWebEngine.
 - [ ] KDE upgrade routine: bump the base image tag, rebuild, run the tests,
-      fix compile errors in `src/`. Write it down after the first upgrade.
+      fix compile errors in `src/`; diff kdepim-runtime's
+      `resources/google-groupware/googlesettings.cpp`, `googlescopes.cpp`
+      and `resources/dav/resource/settings.cpp` against the old version
+      (the bridge copies their client ID, scopes and password storage).
+      Write it down after the first upgrade.
