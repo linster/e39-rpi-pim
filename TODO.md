@@ -149,13 +149,11 @@ setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
       far through the debug window, not the screens).
 - [ ] Merge: rebase `pim-calendar` onto `master` once `map-tile-source` is
       merged.
-- [ ] Agenda layout (`AgendaCalendarLayout.kt:236`) crashes (NPE) with any
-      event spanning several days: `SubdivisionCalculator.calculateAllSubdivisions()`
-      keys its result by the single-day pieces from `splitToMultipleEvents()`,
-      but the layout looks it up with the unsplit event (`result[event]!!`).
-      The test calendar's Conference (11-13 to 11-16) triggers it.
-- [ ] Week view: the ◂/▸ arrows move the shown days but don't query their
-      events (`WeekScreen` asks `WeekViewRepo` once, from today).
+- [ ] Bugs in the calendar screens found while testing, with causes and
+      fix ideas: `composeApp/src/desktopMain/kotlin/ca/stefanm/ibus/gui/apps/pim/calendar/CALENDAR_BUGS.md`
+      on `pim-calendar` (GitHub issues on linster/e39-rpi). Main ones: the
+      agenda layout crashes on events spanning several days; the week
+      view's arrows don't load the days they move to.
 
 Notes:
 
