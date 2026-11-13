@@ -149,6 +149,13 @@ setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
       far through the debug window, not the screens).
 - [ ] Merge: rebase `pim-calendar` onto `master` once `map-tile-source` is
       merged.
+- [ ] Agenda layout (`AgendaCalendarLayout.kt:236`) crashes (NPE) with any
+      event spanning several days: `SubdivisionCalculator.calculateAllSubdivisions()`
+      keys its result by the single-day pieces from `splitToMultipleEvents()`,
+      but the layout looks it up with the unsplit event (`result[event]!!`).
+      The test calendar's Conference (11-13 to 11-16) triggers it.
+- [ ] Week view: the ◂/▸ arrows move the shown days but don't query their
+      events (`WeekScreen` asks `WeekViewRepo` once, from today).
 
 Notes:
 
@@ -207,9 +214,12 @@ Known issues / later:
 - [ ] `ScrollMenu` always adds a page counter row, ignoring
       `isPageCountItemVisible` (found before switching the to-do list to
       SmoothScroll).
-- [ ] Editor: no delete button, no "this occurrence or the whole series"
-      choice (saves this occurrence), all-day events become timed if their
-      times are changed in it.
+- [x] Event editor: Delete... (asks; this occurrence or whole series for
+      repeating events), "this occurrence or the whole series" on Save
+      (only this occurrence if the times changed), fields show the event's
+      own dates/times, all-day events stay all day unless a time is
+      entered. HMI commit d3d6d79. Not tried in the HMI yet: Save
+      to the whole series (needs a rename through the HMI keyboard).
 - [x] To-do list: clicking a to-do opens a side pane (Toggle ticked,
       Edit..., Go back); `TodoItemEditorScreen` creates/edits to-dos
       (summary, due day/time or none, priority, notes, done; Delete asks
