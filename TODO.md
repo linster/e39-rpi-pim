@@ -35,41 +35,43 @@ Repos:
 - [x] `scripts/check-proto.sh` (protoc, warnings as errors). `buf lint`
       skipped: buf isn't installed and protoc catches what matters here.
 
-## Phase 1: dev container + bridge skeleton
+## Phase 1: dev container + bridge skeleton (done 2026-11-12)
 
-- [ ] `container/Containerfile` on `alpine:3.24`: Akonadi + kdepim-runtime
-      + build deps (multi-stage: build stage with `-dev` packages, runtime
-      stage without them). Record the image size.
-- [ ] Remove unused agents from `/usr/share/akonadi/agents/`: keep
-      `davgroupwareresource`, `googleresource`, `icalresource`,
-      `migrationagent` (maybe `birthdaysresource`); delete the other 17-18
-      (README "Akonadi configuration in the container").
-- [ ] `container/akonadiserverrc`: `[%General] Driver=QSQLITE`.
-- [ ] `QT_QPA_PLATFORM=offscreen` for Akonadi, the resources and the
-      bridge (a `QGuiApplication`, for `QDesktopServices::setUrlHandler`).
-- [ ] `container/entrypoint.sh`: start `dbus-daemon --session`, the password
-      store, `akonadictl start`, wait for it, then exec the bridge. Stop
-      Akonadi cleanly on SIGTERM (`akonadictl stop`) so the database isn't
-      cut off mid-write.
-- [ ] Persistent volume: `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, the password
-      store's data. Document the paths.
-- [ ] `src/`: CMake project, C++20, `find_package(Qt6 KPim6AkonadiCore
-      KF6CalendarCore KPim6GAPICore Qt6Keychain gRPC Protobuf)`,
-      `QGuiApplication` main.
-- [ ] gRPC server on its own thread; hand each call to the Qt thread
-      (`QMetaObject::invokeMethod`) and finish it when the Akonadi job's
-      `result` signal fires. One helper for this so every RPC uses it.
-- [ ] Bind `127.0.0.1:50052` by default; `--listen` / `E39PIM_GRPC_BIND`
-      to change it.
-- [ ] `StatusService.GetStatus` / `WatchStatus`: Akonadi server state
-      (`Akonadi::ServerManager`), versions, database backend.
-- [ ] `scripts/build-container.sh`, `scripts/run-dev.sh` (host network,
-      volume in `~/.local/share/e39pim-dev`).
-- [ ] Logging: to stderr, in a format journald keeps readable (podman's
-      `--log-driver=journald` on the Pi).
+- [x] `container/Containerfile` on `alpine:3.24`, multi-stage. Runtime
+      image 1.48 GB.
+- [x] Agents: kept `davgroupwareresource`, `googleresource`,
+      `icalresource`, `migrationagent`; the other 18 deleted. Also deleted
+      `/usr/share/akonadi/firstrun/` (default calendar/address book/birthdays
+      that Akonadi creates on first start).
+- [x] `container/akonadiserverrc` (`Driver=QSQLITE`), installed in
+      `/etc/xdg/akonadi/`; Akonadi copies it on first start.
+- [x] `QT_QPA_PLATFORM=offscreen`; the bridge is a `QGuiApplication`.
+- [x] `container/entrypoint.sh` under `tini`: private D-Bus (socket path),
+      bridge (which starts Akonadi and restarts it if it stops); on SIGTERM
+      bridge, then `akonadictl stop`, then D-Bus. Clean stop in ~6 s, exit 0,
+      no SQLite WAL left behind. The password store gets added here in
+      phase 5.
+- [x] Persistent volume `/data`: `XDG_CONFIG_HOME=/data/config`,
+      `XDG_DATA_HOME=/data/share`, `XDG_CACHE_HOME=/data/cache`. Runtime dir
+      in `/tmp`.
+- [x] `src/`: CMake, C++20, Qt 6 + ECM + KPim6Akonadi + KF6CoreAddons +
+      gRPC/protobuf (C++ generated from `proto/` at build time). The other
+      libraries (KCalendarCore, libkgapi, QtKeychain) get added in the
+      phases that use them.
+- [x] `src/qtcall.h`: gRPC callback API → Qt thread (`onQt()` for unary
+      calls, `startStream()`/`StreamWriter` for streams); shutdown on a
+      separate thread so calls can still finish on the Qt thread.
+- [x] `127.0.0.1:50052` by default; `--listen` / `E39PIM_GRPC_BIND`.
+- [x] `StatusService.GetStatus` / `WatchStatus`. Tested: stopping Akonadi
+      streams NOT_RUNNING, then STARTING, RUNNING after the bridge restarts it.
+- [x] gRPC server reflection (grpcurl without `.proto` files).
+- [x] `scripts/build-container.sh`, `scripts/run-dev.sh`.
+- [x] Logging to stderr: `I e39pim.status: ...`.
+- [x] Measured idle memory (laptop, no accounts): ~118 MB PSS (README
+      "Resource estimates").
 
-Done when: `grpcurl -plaintext localhost:50052 e39pim.v1.StatusService/GetStatus`
-shows Akonadi running.
+Done: `GetStatus` shows `AKONADI_STATE_RUNNING`, KDE Gear 26.04.2,
+`QSQLITE`.
 
 ## Phase 2: read calendars and events
 
@@ -182,6 +184,9 @@ container.
       CPU (startup, first sync, idle, a week query), as in the Yocto
       README's "Memory usage". Replace the estimates in this README. Check
       what QtWebEngine costs the Google resource.
+- [ ] Can `akonadi_migration_agent` go (~28 MB PSS)? It migrates data from
+      older KDE versions; check what its migrations do in 26.04 and whether
+      a KDE upgrade of the image needs it.
 - [ ] Power-cut test: pull power during a sync; Akonadi and the bridge must
       come back with no database repair needed.
 - [ ] `systemd/e39pim.service` for the host: `podman run` with host network,

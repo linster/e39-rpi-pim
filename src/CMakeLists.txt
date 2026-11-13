@@ -1,0 +1,34 @@
+# C++ code generated from the gRPC API (proto/e39pim_api/v1).
+set(PROTO_DIR ${PROJECT_SOURCE_DIR}/proto)
+set(GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/gen)
+file(GLOB PROTO_FILES CONFIGURE_DEPENDS ${PROTO_DIR}/e39pim_api/v1/*.proto)
+file(MAKE_DIRECTORY ${GEN_DIR})
+
+add_library(e39pim_api STATIC ${PROTO_FILES})
+target_link_libraries(e39pim_api PUBLIC protobuf::libprotobuf gRPC::grpc++)
+target_include_directories(e39pim_api PUBLIC ${GEN_DIR})
+protobuf_generate(TARGET e39pim_api LANGUAGE cpp
+    IMPORT_DIRS ${PROTO_DIR} PROTOC_OUT_DIR ${GEN_DIR})
+protobuf_generate(TARGET e39pim_api LANGUAGE grpc
+    GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
+    PLUGIN "protoc-gen-grpc=\$<TARGET_FILE:gRPC::grpc_cpp_plugin>"
+    IMPORT_DIRS ${PROTO_DIR} PROTOC_OUT_DIR ${GEN_DIR})
+
+add_executable(e39pim-bridge
+    main.cpp
+    grpcserver.cpp
+    statusservice.cpp
+)
+target_compile_definitions(e39pim-bridge PRIVATE
+    E39PIM_VERSION="${E39PIM_VERSION}"
+    E39PIM_KDE_GEAR_VERSION="${E39PIM_KDE_GEAR_VERSION}"
+    QT_NO_KEYWORDS  # Qt's signals/slots macros clash with gRPC/abseil headers
+)
+target_link_libraries(e39pim-bridge PRIVATE
+    e39pim_api
+    gRPC::grpc++_reflection
+    Qt6::Core Qt6::Gui Qt6::DBus
+    KF6::CoreAddons
+    KPim6::AkonadiCore
+)
+install(TARGETS e39pim-bridge RUNTIME DESTINATION bin)

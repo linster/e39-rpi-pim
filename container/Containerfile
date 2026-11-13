@@ -1,0 +1,72 @@
+# e39pim: Akonadi + its account plugins + e39pim-bridge in one image.
+# Build with scripts/build-container.sh (from the repository root).
+#
+# Upgrading KDE = changing ALPINE below (README "Packaging").
+
+ARG ALPINE=docker.io/library/alpine:3.24
+
+# --- build ------------------------------------------------------------------
+FROM ${ALPINE} AS build
+
+RUN apk add --no-cache \
+        build-base cmake samurai extra-cmake-modules \
+        qt6-qtbase-dev akonadi-dev kcoreaddons-dev \
+        grpc-dev protobuf-dev
+
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY proto proto
+COPY src src
+
+ARG E39PIM_VERSION=unknown
+RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]* .*/\1/p')" \
+ && echo "KDE Gear ${gear}" \
+ && cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DE39PIM_VERSION="${E39PIM_VERSION}" \
+        -DE39PIM_KDE_GEAR_VERSION="${gear}" \
+ && cmake --build build \
+ && DESTDIR=/out cmake --install build
+
+# --- runtime ----------------------------------------------------------------
+FROM ${ALPINE}
+
+# kdepim-runtime: the account plugins (resources). qt6-qtbase-sqlite:
+# Akonadi's database driver. tini: PID 1, reaps the processes Akonadi starts.
+RUN apk add --no-cache \
+        akonadi kdepim-runtime qt6-qtbase-sqlite \
+        dbus tini \
+        grpc-cpp libprotobuf \
+ # Akonadi starts every agent it finds here: keep only the ones we use
+ # (README "Akonadi configuration in the container").
+ && cd /usr/share/akonadi/agents \
+ && for f in *.desktop; do \
+        case "$f" in \
+            davgroupwareresource.desktop|googleresource.desktop|icalresource.desktop|migrationagent.desktop) ;; \
+            *) rm "$f" ;; \
+        esac; \
+    done \
+ # Default resources Akonadi creates on first start (a local calendar,
+ # address book, birthdays): accounts are made by the bridge instead.
+ && rm -rf /usr/share/akonadi/firstrun
+
+COPY --from=build /out/usr/bin/e39pim-bridge /usr/bin/
+COPY container/akonadiserverrc /etc/xdg/akonadi/akonadiserverrc
+COPY container/entrypoint.sh /usr/libexec/e39pim/entrypoint.sh
+
+# Everything that must survive the container lives under /data (a volume):
+# Akonadi's database and file store, resource settings, (later) secrets.
+RUN adduser -D -u 1000 -h /home/pim pim \
+ && mkdir -p /data && chown pim:pim /data
+USER pim
+ENV HOME=/home/pim \
+    XDG_CONFIG_HOME=/data/config \
+    XDG_DATA_HOME=/data/share \
+    XDG_CACHE_HOME=/data/cache \
+    XDG_RUNTIME_DIR=/tmp/runtime-pim \
+    QT_QPA_PLATFORM=offscreen \
+    E39PIM_GRPC_BIND=127.0.0.1:50052
+VOLUME /data
+
+ENTRYPOINT ["/sbin/tini", "--", "/usr/libexec/e39pim/entrypoint.sh"]

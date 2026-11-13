@@ -6,9 +6,10 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 0 done** (base image picked, OAuth/accounts/database
-checked, gRPC API written in `proto/`). No bridge code yet; the work plan is
-in [`TODO.md`](TODO.md). This README describes the design the code follows.
+**Status: phase 1 done.** The container runs Akonadi and the bridge; the
+bridge serves `StatusService` (Akonadi's state). Calendars, events and
+accounts come next; the work plan is in [`TODO.md`](TODO.md). This README
+describes the design the code follows.
 
 ## Architecture
 
@@ -62,11 +63,11 @@ and stay inside this repo.
 ```
 proto/e39pim_api/v1/   gRPC API; this repo owns it, the HMI copies it
 src/                   e39pim-bridge (C++20, Qt 6, CMake)
-tests/                 bridge tests against an isolated Akonadi (akonaditest)
-testdata/              .ics files for the local-file calendar resource
-container/             Containerfile, entrypoint, Akonadi config, xdg-open shim
-systemd/               host units (podman) for the Yocto layer to install
-scripts/               build, run, push-to-Pi helpers (check-proto.sh exists)
+container/             Containerfile, entrypoint, Akonadi config
+scripts/               check-proto.sh, build-container.sh, run-dev.sh
+tests/                 (phase 2) bridge tests against an isolated Akonadi
+testdata/              (phase 2) .ics files for the local-file calendar resource
+systemd/               (phase 6) host units (podman) for the Yocto layer
 ```
 
 ## gRPC API (`e39pim.v1`)
@@ -272,6 +273,11 @@ bridge and the HMI wouldn't change, only how they're shipped.
   `davgroupwareresource`, `googleresource`, `icalresource` (tests) and
   `migrationagent`, maybe `birthdaysresource`, and deletes the rest.
 - No search indexing (`akonadiindexingagent` deleted).
+- **No default resources.** On its first start Akonadi creates a local
+  calendar, address book and birthdays calendar from
+  `/usr/share/akonadi/firstrun/`; the image deletes that directory, since
+  accounts are made by the bridge. (The first-run code runs in the first
+  Akonadi client to connect, i.e. the bridge.)
 - Resources are Qt GUI programs; with no display they run on Qt's
   `offscreen` platform (`QT_QPA_PLATFORM=offscreen`).
 - Akonadi's `akonaditest` (runs an isolated Akonadi for tests) is in
@@ -279,24 +285,40 @@ bridge and the HMI wouldn't change, only how they're shipped.
 
 ## Resource estimates (Raspberry Pi 4)
 
-Estimates, not measurements, until TODO phase 6. Measure the same way as the
+Estimates until TODO phase 6 measures on the Pi. Measure the same way as the
 HMI (`~/e39-rpi-yocto/README.md`, "Memory usage").
 
-| Process | RSS |
+**Measured on the laptop** (x86_64, phase 1, 2026-11-12, idle, no accounts
+yet). PSS splits shared pages (Qt, KDE libraries) between the processes that
+use them, so these add up to the real total; RSS counts shared libraries in
+full for each process (56–76 MB each here) and overstates it.
+
+| Process | PSS | Private |
+| --- | --- | --- |
+| `e39pim-bridge` (gRPC, abseil, protobuf, Qt) | 36 MB | 21 MB |
+| `akonadiserver` (SQLite) | 32 MB | 16 MB |
+| `akonadi_migration_agent` | 28 MB | 11 MB |
+| `akonadi_control` | 20 MB | 8 MB |
+| dbus-daemon, tini, entrypoint | ~2 MB | |
+| **Total, no accounts** | **~118 MB** | |
+
+Estimates for the rest:
+
+| Process | PSS |
 | --- | --- |
-| `akonadi_control` | 15–20 MB |
-| `akonadiserver` (SQLite) | 30–50 MB |
 | Account plugin (resource), per account | 20–40 MB each |
-| `e39pim-bridge` (a few thousand events cached) | 20–35 MB |
-| D-Bus, password store, podman's `conmon` | 15–35 MB |
-| **Total, 1–2 accounts, trimmed** | **~110–180 MB** |
+| Bridge's event cache (a few thousand events) | +5–10 MB |
+| Password store (gnome-keyring), podman's `conmon` | 5–10 MB |
+| **Total, 1–2 accounts** | **~150–210 MB** |
 | Untrimmed (MariaDB, default agents) | 300–450 MB |
 
-Qt/KDE libraries are shared between the processes, so real use is lower than
-the sum. One risk: `akonadi_google_resource` links QtWebEngine (see
-"Packaging"), so loading it may cost more than other resources even though
-the login doesn't use it. Measure it. On top of the HMI's ~425 MB in use when idle that's ~550–600 MB:
-comfortable on a 2 GB Pi; on 1 GB, also cap the HMI heap (`-Xmx256m`).
+So the first estimate (110–180 MB) was a bit low. Ways to save:
+`akonadi_migration_agent` (~28 MB) only migrates data from older KDE
+versions, which a fresh install has none of; TODO phase 6 checks whether it
+can go. `akonadi_google_resource` links QtWebEngine (see "Packaging"), so it
+may cost more than other resources. On top of the HMI's ~425 MB in use when
+idle that's ~600 MB: comfortable on a 2 GB Pi; on 1 GB, also cap the HMI
+heap (`-Xmx256m`).
 
 CPU (Cortex-A72):
 
@@ -310,17 +332,72 @@ CPU (Cortex-A72):
 
 ## Development
 
-Not written yet; see [`TODO.md`](TODO.md) phase 1. Planned:
+Needs podman. Everything builds and runs in containers; nothing KDE is
+installed on the laptop.
 
 ```sh
-scripts/build-container.sh            # build the dev image (host arch)
-scripts/run-dev.sh                    # run it; gRPC on localhost:50052
-scripts/run-dev.sh --test-calendar    # ... with testdata/*.ics as a calendar
-grpcurl -plaintext localhost:50052 list
+scripts/build-container.sh      # build e39pim:dev (Akonadi + bridge), ~1.5 GB
+scripts/run-dev.sh              # run it in the foreground; Ctrl-C stops it cleanly
+scripts/run-dev.sh --detach     # ... in the background: podman logs -f e39pim-dev
+podman stop e39pim-dev          # stop (bridge, then Akonadi, then D-Bus; ~6 s)
 ```
 
-Tests run the bridge against an isolated Akonadi started by Akonadi's
-`akonaditest` runner with the local-file iCal resource
+The bridge serves gRPC on `localhost:50052` (host network, as on the Pi)
+with server reflection on, so grpcurl needs no `.proto` files:
+
+```sh
+GRPCURL="podman run --rm --network host docker.io/fullstorydev/grpcurl:latest"
+$GRPCURL -plaintext localhost:50052 list
+$GRPCURL -plaintext localhost:50052 e39pim.v1.StatusService/GetStatus
+$GRPCURL -plaintext localhost:50052 e39pim.v1.StatusService/WatchStatus
+```
+
+Data (Akonadi's database, account settings) persists in
+`~/.local/share/e39pim-dev` (the container's `/data`), owned by you on the
+host; delete it to start over.
+
+For a faster compile/fix loop than rebuilding the image, compile in the build
+stage with the source mounted (output in `build-container/`, git-ignored):
+
+```sh
+podman build --target build -f container/Containerfile -t e39pim-build:dev .
+podman run --rm -v "$PWD:/src:Z" -w /src e39pim-build:dev \
+    sh -c 'cmake -S . -B build-container -G Ninja && cmake --build build-container'
+```
+
+### How the container runs
+
+- `tini` is PID 1 (reaps the processes Akonadi starts), then
+  `container/entrypoint.sh`: starts a private D-Bus session bus (socket
+  path in `$XDG_RUNTIME_DIR`, not an abstract socket, which the host network
+  would share with the host), then `e39pim-bridge`.
+- The bridge starts Akonadi (`Akonadi::ServerManager::start()`) and starts
+  it again 5 s after it stops on its own; `--no-start-akonadi` turns that
+  off. Options: `--listen host:port` / `$E39PIM_GRPC_BIND` (default
+  `127.0.0.1:50052`).
+- On SIGTERM: the bridge stops gRPC (open streams get 2 s, then are
+  cancelled) and exits; the entrypoint then runs `akonadictl stop`, waits
+  for Akonadi to exit, and stops D-Bus.
+- Logs go to stderr, one line per message: `I e39pim.status: ...` (level
+  letter, Qt logging category). Akonadi's and the resources' logs are mixed
+  in. More detail: `-e QT_LOGGING_RULES='e39pim.*=true'`.
+
+### Bridge code (`src/`)
+
+- gRPC's callback API calls service methods on gRPC threads; Akonadi may
+  only be used on the Qt thread. `src/qtcall.h` hands each call over:
+  `onQt()` for unary calls (finished later, e.g. when an Akonadi job ends),
+  `startStream()` + `StreamWriter` for `Watch*` streams (queueing or
+  keeping only the newest message). Service methods do nothing else.
+- `QCoreApplication::setQuitLockEnabled(false)`: Akonadi jobs (KJobs) hold
+  a `QEventLoopLocker`, and with the quit lock on, the app quits when the
+  last job finishes.
+- gRPC shutdown waits for every call to finish, and calls finish on the Qt
+  thread, so `GrpcServer::shutdown()` runs it on a thread of its own while
+  the event loop keeps going.
+
+Tests (phase 2) will run the bridge against an isolated Akonadi started by
+Akonadi's `akonaditest` runner with the local-file iCal resource
 (`akonadi_ical_resource`) on `testdata/`, so they need no network accounts.
 
 ## License

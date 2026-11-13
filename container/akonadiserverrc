@@ -1,0 +1,6 @@
+# Installed as /etc/xdg/akonadi/akonadiserverrc; Akonadi copies it to
+# $XDG_CONFIG_HOME/akonadi/ on first start. SQLite rather than MariaDB: less
+# RAM and survives power cuts (README "Akonadi configuration in the
+# container").
+[%General]
+Driver=QSQLITE

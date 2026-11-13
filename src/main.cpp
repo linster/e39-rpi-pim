@@ -1,0 +1,138 @@
+// e39pim-bridge: serves calendars, events and to-dos from Akonadi over gRPC
+// to the e39-rpi HMI. See README.md.
+
+#include "grpcserver.h"
+#include "statusservice.h"
+
+#include <Akonadi/ServerManager>
+
+#include <QCommandLineParser>
+#include <QGuiApplication>
+#include <QLoggingCategory>
+#include <QSocketNotifier>
+#include <QTimer>
+
+#include <csignal>
+#include <sys/socket.h>
+#include <unistd.h>
+
+Q_LOGGING_CATEGORY(lcMain, "e39pim.main")
+
+namespace {
+
+constexpr auto DefaultListen = "127.0.0.1:50052";
+// Wait before starting Akonadi again after it stopped on its own (crash).
+constexpr int AkonadiRestartDelayMs = 5000;
+
+int signalFds[2];
+
+void onSignal(int)
+{
+    const char c = 1;
+    (void)!::write(signalFds[1], &c, 1);
+}
+
+// SIGTERM/SIGINT -> handler on the Qt thread (self-pipe; signal handlers
+// can't call Qt).
+void watchTerminationSignals(QObject *context, std::function<void()> handler)
+{
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, signalFds) != 0) {
+        qCWarning(lcMain) << "socketpair failed; signals end the bridge without cleanup";
+        return;
+    }
+    auto *notifier = new QSocketNotifier(signalFds[0], QSocketNotifier::Read, context);
+    QObject::connect(notifier, &QSocketNotifier::activated, context, [handler = std::move(handler)] {
+        char c;
+        (void)!::read(signalFds[0], &c, 1);
+        handler();
+    });
+    struct sigaction sa = {};
+    sa.sa_handler = onSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    // No display in the container. QGuiApplication (not QCoreApplication)
+    // so QDesktopServices URL handlers work, for OAuth logins.
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
+    if (qEnvironmentVariableIsEmpty("QT_MESSAGE_PATTERN")) {
+        qSetMessagePattern(QStringLiteral("%{if-debug}D%{endif}%{if-info}I%{endif}%{if-warning}W%{endif}"
+                                          "%{if-critical}C%{endif}%{if-fatal}F%{endif} %{category}: %{message}"));
+    }
+
+    QGuiApplication app(argc, argv);
+    // KJobs (all Akonadi jobs) hold a QEventLoopLocker while they run; with
+    // the quit lock on, the app quits when the last one finishes. A daemon
+    // quits only on SIGTERM.
+    QCoreApplication::setQuitLockEnabled(false);
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+    QGuiApplication::setApplicationName(QStringLiteral("e39pim-bridge"));
+    QGuiApplication::setApplicationVersion(QStringLiteral(E39PIM_VERSION));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("Akonadi to gRPC bridge for the e39-rpi HMI"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    QCommandLineOption listenOption(QStringLiteral("listen"),
+                                    QStringLiteral("gRPC address to listen on (default %1, or $E39PIM_GRPC_BIND).").arg(QLatin1StringView(DefaultListen)),
+                                    QStringLiteral("host:port"));
+    QCommandLineOption noStartOption(QStringLiteral("no-start-akonadi"),
+                                     QStringLiteral("Don't start Akonadi (or restart it when it stops); only report its state."));
+    parser.addOption(listenOption);
+    parser.addOption(noStartOption);
+    parser.process(app);
+
+    QString listen = parser.value(listenOption);
+    if (listen.isEmpty()) {
+        listen = qEnvironmentVariable("E39PIM_GRPC_BIND", QLatin1StringView(DefaultListen));
+    }
+    const bool manageAkonadi = !parser.isSet(noStartOption);
+
+    qCInfo(lcMain) << "e39pim-bridge" << E39PIM_VERSION << "starting";
+
+    e39pim::StatusService statusService;
+    e39pim::GrpcServer server;
+    server.addService(&statusService);
+    if (!server.start(listen)) {
+        return 1;
+    }
+
+    bool shuttingDown = false;
+    if (manageAkonadi) {
+        auto startAkonadi = [&shuttingDown] {
+            if (!shuttingDown && Akonadi::ServerManager::state() == Akonadi::ServerManager::NotRunning) {
+                qCInfo(lcMain) << "Starting Akonadi";
+                Akonadi::ServerManager::start();
+            }
+        };
+        QObject::connect(Akonadi::ServerManager::self(), &Akonadi::ServerManager::stateChanged, &app,
+                         [startAkonadi](Akonadi::ServerManager::State state) {
+                             if (state == Akonadi::ServerManager::NotRunning) {
+                                 QTimer::singleShot(AkonadiRestartDelayMs, startAkonadi);
+                             }
+                         });
+        startAkonadi();
+    }
+
+    // Akonadi itself is stopped by the container's entrypoint after the
+    // bridge exits (akonadictl stop), not here: the bridge may be restarted
+    // on its own during development.
+    QObject::connect(&server, &e39pim::GrpcServer::stopped, &app, &QCoreApplication::quit);
+    watchTerminationSignals(&app, [&] {
+        if (shuttingDown) {
+            return;
+        }
+        shuttingDown = true;
+        server.shutdown();
+    });
+
+    return app.exec();
+}
