@@ -1,0 +1,16 @@
+From: Garage Service <service@garage.example>
+To: Stefan <stefan@example.com>
+Subject: Oil change reminder
+Date: Tue, 10 Nov 2026 09:15:00 -0600
+Message-ID: <oil-1@garage.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hi Stefan,
+
+your E39 is due for an oil change.
+Book at the shop: 306-555-0100.
+
+-- 
+Garage

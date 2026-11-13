@@ -1,0 +1,21 @@
+From: Insurance <docs@insurer.example>
+To: stefan@example.com
+Subject: Insurance documents
+Date: Fri, 13 Nov 2026 10:00:00 -0600
+Message-ID: <ins-1@insurer.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: text/plain; charset=utf-8
+
+Your new policy is attached.
+
+--mix
+Content-Type: application/pdf; name="policy.pdf"
+Content-Disposition: attachment; filename="policy.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJcOkw7zDtsOfCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nPj4KZW5kb2JqCnRyYWlsZXIKPDwvUm9vdCAxIDAgUj4+CiUlRU9GCg==
+
+--mix--

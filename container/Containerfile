@@ -13,6 +13,7 @@ RUN apk add --no-cache \
         qt6-qtbase-dev akonadi-dev kcoreaddons-dev \
         kcalendarcore-dev kcalutils-dev \
         libkgapi-dev qtkeychain-dev \
+        kmime-dev akonadi-mime-dev kmailtransport-dev kidentitymanagement-dev \
         grpc-dev protobuf-dev
 
 # --- kcalendarcore: KCalendarCore with our patches ---------------------------
@@ -71,10 +72,11 @@ RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]
 # rebuild the image). Also handy for a quick compile loop:
 #   podman run --rm -v "$PWD:/src:Z" -w /src e39pim-test:dev sh -c 'cmake ...'
 # gnome-keyring + libsecret: the password store (README "Password store");
-# radicale: a CalDAV server for the account tests.
+# radicale: a CalDAV server for the account tests; py3-aiosmtpd: an SMTP
+# server for the mail tests.
 FROM deps AS test
 RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata \
-        gnome-keyring libsecret radicale \
+        gnome-keyring libsecret radicale py3-aiosmtpd \
  && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
 COPY --from=kcalendarcore /out/ /usr/lib/
 
@@ -98,6 +100,9 @@ RUN apk add --no-cache \
  && for f in *.desktop; do \
         case "$f" in \
             davgroupwareresource.desktop|googleresource.desktop|icalresource.desktop|migrationagent.desktop) ;; \
+            # Mail: IMAP accounts; maildir for the local folders (the
+            # outbox); the dispatcher sends what's in the outbox.
+            imapresource.desktop|maildirresource.desktop|maildispatcheragent.desktop) ;; \
             *) rm "$f" ;; \
         esac; \
     done \

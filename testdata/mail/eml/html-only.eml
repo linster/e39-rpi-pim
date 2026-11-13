@@ -1,0 +1,13 @@
+From: "E39 Club" <news@e39club.example>
+To: stefan@example.com
+Subject: November newsletter
+Date: Wed, 11 Nov 2026 18:00:00 +0000
+Message-ID: <news-11@e39club.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head><style>p { color: red; } .hidden { display: none }</style></head>
+<body><h1>Club news</h1>
+<p>Spring&nbsp;meet in <b>Regina</b>.</p>
+<table><tr><td>Date</td><td>May 2</td></tr></table>
+<p>Ride safe!</p></body></html>

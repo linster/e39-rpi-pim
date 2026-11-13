@@ -322,76 +322,28 @@ Known issues / later:
 
 ## Phase 7: mail in the bridge (Akonadi → gRPC)
 
-Read mail from Akonadi and send it, for the HMI's e39.pim.email app. Same
-shape as calendars: Akonadi on the Qt thread, gRPC callbacks handed over
-(`qtcall.h`), a change stream, tests under `akonaditest`. Accounts are
-phase 8; this phase tests against a maildir/mbox resource, and IMAP
-against a local server.
+Done 2026-11-13 (README "Mail"). `MailService` (`mail.proto`): folders,
+paged lists, messages as text, flags, move, trash, sending, header search,
+`WatchMail`. Tested against a maildir account (`tests/mail_test.cpp`,
+`tests/mailtext_test.cpp`).
 
-What Akonadi gives us (KDE Gear 26.04.2, all packaged in Alpine 3.24:
-`akonadi-mime`, `kmime`, `kmailtransport`, `kidentitymanagement`,
-`kimap`, `mimetreeparser`):
-- Mail folders are collections (mime type `message/rfc822`), messages are
-  items with a `KMime::Message` payload and flags (`\Seen`, `\Flagged`,
-  `$ANSWERED`, ...). Special folders (inbox, sent, drafts, trash, outbox)
-  via `Akonadi::SpecialMailCollections` / `SpecialCollectionAttribute`.
-- Items have parts: `PLD:ENVELOPE` (from, to, subject, date), `PLD:HEAD`,
-  `PLD:RFC822` (the whole message). The IMAP resource syncs envelopes and
-  fetches bodies when asked (fetch scope `fetchPayloadPart`), so lists stay
-  cheap and only opened messages are downloaded.
-- Sending: `MailTransport::MessageQueueJob` puts the message in the outbox
-  with the transport and the sent folder; `akonadi_maildispatcher_agent`
-  (another process) sends it over SMTP and moves it to "sent".
-- Don't use messagelib's `MessageViewer` (QtWebEngine). The bridge extracts
-  text itself with KMime (and maybe `mimetreeparser`'s core for
-  signed/encrypted parts).
-
-- [ ] API `proto/e39pim_api/v1/mail.proto` (`MailService`,
-      `java_outer_classname = "MailProto"`), reviewed like phase 0:
-      - `ListMailFolders`: tree per account, special-folder role (inbox,
-        sent, drafts, trash, outbox, junk), unread/total counts.
-      - `ListMessages(folder, page token, unread only)`: newest first,
-        envelope only (from, to, subject, date, preview?, flags, has
-        attachments, size), paged (folders can hold 10⁵ messages).
-      - `GetMessage(id)`: headers, the body as plain text (HTML-only mail
-        converted to text; `text_was_html`), attachments (name, type,
-        size; no content in phase 7), `List-Unsubscribe` maybe. Fetches the
-        body from the server if it isn't cached (UNAVAILABLE offline).
-      - `SetMessageFlags(ids, seen/flagged)`, `MoveMessages(ids, folder)`,
-        `TrashMessages(ids)` (the account's trash; `revision` as for
-        events, ABORTED on conflict).
-      - `SendMessage(identity, to/cc, subject, body text, in_reply_to)`:
-        reply/forward fill in `In-Reply-To`/`References`, quote the
-        original; status via the outbox (QUEUED, SENT, FAILED + reason).
-      - `WatchMail`: folders changed (counts), new messages (for
-        notifications: from, subject, folder; only inbox-like folders, not
-        during the first sync of an account).
-      - `SearchMessages(query)`: decide below.
-- [ ] Image: keep `imapresource.desktop`, `maildispatcheragent.desktop`
-      (+ `maildirresource`/`mboxresource` for tests only?); still no
-      `newmailnotifieragent` (the bridge notifies) and no indexing agent.
-- [ ] Bridge: `MailStore` (folders, envelopes cache like `CalendarCache`,
-      Monitor on mail collections with envelope-only fetch scope),
-      `MailService`, `src/mailtext.cpp` (KMime → text: pick text/plain,
-      else HTML → text via `QTextDocument`, strip quoted reply tails for
-      the preview, decode charsets; unit-tested on `testdata/mail/*.eml`).
-- [ ] Cache policy for the SD card: IMAP collections keep envelopes, bodies
-      only for opened messages and expire (`Akonadi::CachePolicy`: local
-      parts `ENVELOPE`, cache timeout, `DisconnectedModeEnabled=false`).
-      Measure database size with a 10 000-message inbox.
-- [ ] Search: Akonadi's search needs the indexing agent (Xapian, heavy).
-      Options: server-side IMAP SEARCH through the resource
-      (`Akonadi::SearchCreateJob` with remote search), or a simple
-      subject/from match over cached envelopes in the bridge. Decide after
-      measuring.
-- [ ] Test data `testdata/mail/`: a maildir with plain, HTML-only,
-      multipart/alternative, attachments, non-UTF-8 charsets, a thread.
-- [ ] Tests (`mail_test`, akonaditest): folders and counts, paging, flags,
-      move/trash, `GetMessage` text extraction, `WatchMail`, sending
-      through a local SMTP server in the test image (e.g. Python
-      `aiosmtpd`) with the outbox → sent move; IMAP against a local
-      Dovecot in the test image.
-- [ ] Memory: IMAP resource + mail dispatcher per account on the Pi.
+- [x] API `mail.proto`.
+- [x] Image: `imapresource`, `maildirresource` (local folders: outbox),
+      `maildispatcheragent`; no new-mail notifier, no indexing.
+- [x] `MailStore` (folders with roles and counts; per-folder header cache,
+      cache-only `ENVELOPE`), `MailService`, `mailtext` (KMime → text).
+- [x] Sending: outbox + dispatcher; the bridge stands in for KMail's mail
+      filter agent (README).
+- [x] Search: headers only, in the bridge.
+- [ ] IMAP against a local Dovecot (with phase 8, which sets up IMAP
+      accounts).
+- [ ] Measure: database size with a 10 000-message inbox; memory of the
+      IMAP resource and the dispatcher on the Pi; cache expiry of bodies
+      (Akonadi's CachePolicy for IMAP folders).
+- [ ] `mail_test` failed once in ~8 full runs (which check wasn't
+      captured); not reproduced in 8 more. Watch for it.
+- [ ] Attachment download (`Attachment.index` is there for it), if the HMI
+      wants to show any (PDF viewer, pictures).
 
 ## Phase 8: mail accounts in the bridge
 

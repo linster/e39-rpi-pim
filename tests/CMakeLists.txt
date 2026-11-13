@@ -15,6 +15,12 @@ ecm_add_test(incidenceedit_test.cpp
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 
+ecm_add_test(mailtext_test.cpp
+    TEST_NAME mailtext_test
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(mailtext_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
 # Checks the patched KCalendarCore (container/patches) is the one in use.
 ecm_add_test(vtimezone_test.cpp
     TEST_NAME vtimezone_test
@@ -50,3 +56,11 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
 )
 target_compile_definitions(accounts_test PRIVATE E39PIM_TESTDATA="${TESTDATA}" E39PIM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+# Needs aiosmtpd (test image) for sending.
+add_akonadi_isolated_test(
+    SOURCE mail_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
+)
+target_compile_definitions(mail_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")

@@ -25,6 +25,9 @@ add_library(e39pim_core STATIC
     googlelogin.cpp
     grpcserver.cpp
     incidenceedit.cpp
+    mailservice.cpp
+    mailstore.cpp
+    mailtext.cpp
     occurrences.cpp
     resources.cpp
     secrets.cpp
@@ -51,6 +54,10 @@ target_link_libraries(e39pim_core PUBLIC
     KPim6::GAPICalendar
     KPim6::GAPITasks
     Qt6Keychain::Qt6Keychain
+    KPim6::Mime
+    KPim6::AkonadiMime
+    KPim6::MailTransport
+    KPim6::IdentityManagementCore
 )
 
 add_executable(e39pim-bridge main.cpp)

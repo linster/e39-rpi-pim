@@ -1,0 +1,27 @@
+From: Bob <bob@example.com>
+To: stefan@example.com
+Subject: Fwd: Parts order
+Date: Sat, 07 Nov 2026 15:00:00 -0600
+Message-ID: <fwd-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fwd"
+
+--fwd
+Content-Type: text/plain; charset=utf-8
+
+See below.
+
+--fwd
+Content-Type: message/rfc822
+Content-Disposition: inline
+
+From: Parts Shop <orders@parts.example>
+To: bob@example.com
+Subject: Parts order
+Date: Fri, 06 Nov 2026 11:00:00 -0600
+Message-ID: <order-77@parts.example>
+Content-Type: text/plain; charset=utf-8
+
+Your order of 2 wiper blades has shipped.
+
+--fwd--

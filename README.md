@@ -6,14 +6,16 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 5 done.** The container runs Akonadi and the bridge; the
-bridge reads and writes calendars, events and to-dos (`CalendarService`,
+**Status: phase 7 done** (phase 6, on the Pi, partly: the Yocto layer runs
+it in QEMU). The container runs Akonadi and the bridge; the bridge reads
+and writes calendars, events and to-dos (`CalendarService`,
 `TodoService`), sets up accounts (CalDAV, Google; `AccountService`,
-`AuthService`) and reports Akonadi's state (`StatusService`). The HMI
+`AuthService`), reads and sends mail (`MailService`) and reports Akonadi's
+state (`StatusService`). The HMI
 (branch `pim-calendar` of e39-rpi) shows events in its week and month
 views, saves them from its event editor, has a to-do list, account
-screens, and a calendar debug window. Next: running it on the Pi (phase
-6), then mail and contacts (phases 7–11). The work plan is in
+screens, and a calendar debug window. Next: mail accounts (phase 8), the
+HMI's mail app (9), contacts (10, 11), and the rest of phase 6 on the Pi. The work plan is in
 [`TODO.md`](TODO.md).
 
 ## Architecture
@@ -109,9 +111,10 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | `todo.proto` | `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo`. For `TodoListScreen`. |
 | `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
 | `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
+| `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
 | `common.proto` | | `Date`; ID and error conventions. |
 
-Contacts (and maybe mail) come later as new services in `v1`.
+Contacts come later as a new service in `v1` (TODO phase 10).
 
 ### Events
 
@@ -183,6 +186,59 @@ Contacts (and maybe mail) come later as new services in `v1`.
 - The cache ignores notifications for older revisions than it holds:
   notifications from a sync can arrive after the bridge's own write was
   cached.
+
+## Mail
+
+`MailService` (`mail.proto`; phase 7) reads and sends mail through
+Akonadi. Mail accounts (IMAP) are set up in phase 8; until then the tests
+use a local maildir account.
+
+- **Folders** are Akonadi collections holding `message/rfc822`, below an
+  account's top collection. Roles: the inbox is marked by the account
+  (`SpecialCollectionAttribute`); sent/drafts/trash/junk by their usual
+  names ("Sent", "Sent Items", "[Gmail]/Trash", ...), since the IMAP
+  resource marks only the inbox; the outbox and the local sent folder by
+  Akonadi's special mail collections.
+- **Lists are cheap**: `src/mailstore.cpp` keeps each listed folder's
+  headers (Akonadi's `ENVELOPE` part, fetched cache-only, so listing never
+  downloads mail; both the IMAP and maildir resources store headers when
+  they sync), sorted by date, and pages through them. Bodies are fetched
+  per message (`GetMessage`), from the server if needed.
+- **Text, not MIME**: `src/mailtext.cpp` picks the text/plain part, or
+  turns HTML into text (`QTextDocument`, `<style>`/`<script>` removed),
+  decodes charsets and transfer encodings, and lists attachments. No KDE
+  mail viewer (it embeds QtWebEngine).
+- **Sending**: the message (built with KMime: UTF-8 quoted-printable text,
+  `In-Reply-To`/`References` for replies, the original attached as
+  `message/rfc822` for forwards) goes into Akonadi's outbox with
+  `MessageQueueJob`, with the identity's (or default) SMTP transport and
+  the account's sent folder. `akonadi_maildispatcher_agent` sends it; the
+  bridge creates one instance if there's none. The outbox lives in "Local
+  Folders", a maildir resource Akonadi creates on the first send; it isn't
+  listed as an account (`AccountService`).
+- **The mail filter agent stand-in**: the dispatcher asks KMail's mail
+  filter agent (`akonadi_mailfilter_agent`, D-Bus `filterItem`) to filter
+  every message before and after sending, and fails the send if it isn't
+  there. That agent comes with the `kmail` package (10 more packages, one
+  more ~30–40 MB process) for filter rules the car never has, so the bridge
+  registers the agent's D-Bus name and answers `filterItem` without
+  filtering (`MailFilterStandIn`). To use KMail's real agent instead:
+  install `kmail` in the image, keep `mailfilteragent.desktop`, and drop
+  the stand-in.
+- **Change notices** (`WatchMail`): folders and messages changed
+  (coalesced), new mail, sent / send failed (outbox items moving to the sent
+  folder, or getting an `ErrorAttribute`). New mail is only reported for
+  inboxes that have been quiet for 30 s (an account's first sync adds
+  messages without pause; resources go idle between the folder list and
+  the messages, so their status can't tell), for messages from the last 48
+  hours, and not for bursts of more than 50.
+- **Monitoring**: the monitor watches mail by type and each folder by
+  collection; by type alone Akonadi doesn't report moves or statistics
+  changes. Counts are re-read after changes. The bridge's own moves and
+  deletes update its cache directly too.
+- **Search** (`SearchMessages`) matches subject, sender and recipients in
+  the cached headers; no full-text search (Akonadi's needs the indexing
+  agent, Xapian).
 
 ## Accounts and OAuth
 
@@ -389,8 +445,10 @@ bridge and the HMI wouldn't change, only how they're shipped.
 - **Only the agents we use.** Akonadi starts every agent installed under
   `/usr/share/akonadi/agents/`. Alpine's packages install 22 (mail, Kolab,
   EWS, Open-Xchange, indexing, new-mail notifier, ...). The image keeps
-  `davgroupwareresource`, `googleresource`, `icalresource` (tests) and
-  `migrationagent`, maybe `birthdaysresource`, and deletes the rest.
+  `davgroupwareresource`, `googleresource`, `icalresource` (tests),
+  `imapresource`, `maildirresource` (local folders: the outbox),
+  `maildispatcheragent` (sends mail) and `migrationagent`, and deletes the
+  rest.
 - No search indexing (`akonadiindexingagent` deleted).
 - **No default resources.** On its first start Akonadi creates a local
   calendar, address book and birthdays calendar from
@@ -540,6 +598,16 @@ user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
   one); the stored Google account read back by the resource; `xdg-open`.
 - `tests/vtimezone_test.cpp`: the VTIMEZONEs KCalendarCore writes (checks
   the patched library is in use).
+- `tests/mailtext_test.cpp`: MIME → text without Akonadi, on
+  `testdata/mail/eml/` (plain, HTML-only, alternative, attachment,
+  ISO-8859-1, forwarded message), and address checks.
+- `tests/mail_test.cpp` (`akonadi-sqlite-mail_test`): a maildir account
+  built from those messages: folders (order, roles, counts), paging,
+  `GetMessage` (text, attachments, marking read), flags, moving, trash
+  (and deleting from it), search, new-mail notices, sending (no account
+  set up; a reply with Bcc; a forward) through an SMTP server the test
+  starts (aiosmtpd), the copy in the sent folder, replied/forwarded flags,
+  "Local Folders" not an account.
 
 `testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
 Tokyo) have had the same rules for decades, so tzdata updates don't break
@@ -576,6 +644,9 @@ on permanent UTC-6.
 - gRPC shutdown waits for every call to finish, and calls finish on the Qt
   thread, so `GrpcServer::shutdown()` runs it on a thread of its own while
   the event loop keeps going.
+- Mail: `src/mailstore.cpp` (folders, header cache, notices),
+  `src/mailservice.cpp` (MailService, sending, the mail filter agent
+  stand-in), `src/mailtext.cpp` (MIME → text).
 - Accounts: `src/accountservice.cpp` (AccountService),
   `src/authservice.cpp` (AuthService: pages to show, the QDesktopServices
   URL handler and `OpenUrl` on D-Bus), `src/googlelogin.cpp` (libkgapi's

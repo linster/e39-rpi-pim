@@ -7,6 +7,10 @@
 #include <Akonadi/AgentManager>
 #include <Akonadi/AgentType>
 #include <Akonadi/ServerManager>
+#include <Akonadi/SpecialMailCollections>
+
+#include <QSettings>
+#include <QStandardPaths>
 
 #include <QLoggingCategory>
 #include <QNetworkReply>
@@ -45,12 +49,33 @@ v1::AccountType typeOf(const QString &agentType)
     return v1::ACCOUNT_TYPE_OTHER;
 }
 
-// Resources are accounts; other agents (the migration agent) and virtual
-// resources (search) aren't.
+// The local mail folders (outbox, default sent folder): a maildir resource
+// Akonadi creates for sending. Not an account to show or remove.
+QString localFoldersResource()
+{
+    auto *special = Akonadi::SpecialMailCollections::self();
+    if (special->hasDefaultCollection(Akonadi::SpecialMailCollections::Outbox)) {
+        return special->defaultCollection(Akonadi::SpecialMailCollections::Outbox).resource();
+    }
+    // Not looked up in this process yet: where Akonadi keeps it.
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    for (const QString &name : {Akonadi::ServerManager::addNamespace(QStringLiteral("specialmailcollections")) + QStringLiteral("rc"),
+                                QStringLiteral("specialmailcollectionsrc")}) {
+        const QString id = QSettings(dir + u'/' + name, QSettings::IniFormat).value(QStringLiteral("SpecialCollections/DefaultResourceId")).toString();
+        if (!id.isEmpty()) {
+            return id;
+        }
+    }
+    return {};
+}
+
+// Resources are accounts; other agents (the migration agent), virtual
+// resources (search) and the local mail folders aren't.
 bool isAccount(const Akonadi::AgentInstance &instance)
 {
     const QStringList capabilities = instance.type().capabilities();
-    return capabilities.contains(QLatin1StringView("Resource")) && !capabilities.contains(QLatin1StringView("Virtual"));
+    return capabilities.contains(QLatin1StringView("Resource")) && !capabilities.contains(QLatin1StringView("Virtual"))
+        && instance.identifier() != localFoldersResource();
 }
 
 bool isGoogle(const Akonadi::AgentInstance &instance)

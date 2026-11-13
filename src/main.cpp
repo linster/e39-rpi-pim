@@ -5,6 +5,8 @@
 #include "authservice.h"
 #include "calendarservice.h"
 #include "googlelogin.h"
+#include "mailservice.h"
+#include "mailstore.h"
 #include "grpcserver.h"
 #include "resources.h"
 #include "statusservice.h"
@@ -121,12 +123,15 @@ int main(int argc, char *argv[])
     e39pim::AuthService authService;
     e39pim::GoogleLogins googleLogins(authService);
     e39pim::AccountService accountService(googleLogins);
+    e39pim::MailStore mailStore;
+    e39pim::MailService mailService(mailStore);
     e39pim::GrpcServer server;
     server.addService(&statusService);
     server.addService(&calendarService);
     server.addService(&todoService);
     server.addService(&accountService);
     server.addService(&authService);
+    server.addService(&mailService);
     if (!server.start(listen)) {
         return 1;
     }

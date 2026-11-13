@@ -1,0 +1,21 @@
+From: Anna <anna@example.com>
+To: Stefan <stefan@example.com>, Bob <bob@example.com>
+Cc: Carol <carol@example.com>
+Reply-To: Anna Trips <trips@example.com>
+Subject: Road trip plans
+Date: Thu, 12 Nov 2026 07:30:00 -0600
+Message-ID: <trip-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Leaving Saturday at 8. Bring the cooler.
+
+--alt
+Content-Type: text/html; charset=utf-8
+
+<p>Leaving <b>Saturday</b> at 8. Bring the cooler.</p>
+
+--alt--
