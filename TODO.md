@@ -228,43 +228,48 @@ Known issues / later:
 
 ## Phase 5: accounts, OAuth, secrets
 
-- [ ] Password store that works without a logged-in user: try
-      `QTKEYCHAIN_BACKEND=libsecret` + `gnome-keyring-daemon
-      --components=secrets` unlocked with an empty password; KWallet if that
-      fails. Check Alpine's `qtkeychain` (it depends on a
-      `dbus:org.freedesktop.Secrets` provider: which package provides it?).
-      Data in the persistent volume; survives a container restart.
-- [ ] `AccountService.ListAccounts` / `WatchAccounts`: agent instances
-      (`Akonadi::AgentManager`) with type, name, online/offline, sync
-      progress, last error; `needs_login` for Google resources that report
-      being logged out.
-- [ ] `AddCalDavAccount(url, user, password)`: create an
-      `akonadi_davgroupware_resource` instance; D-Bus
-      `org.kde.Akonadi.davGroupware.Settings` on `/Settings`:
-      `remoteUrls = ["$default$|CalDav|<url>"]`, `defaultUsername`,
-      `refreshInterval`, `displayName`; password with QtKeychain (service
-      `Passwords`, key `<resource id>,$default$`, text); restart the
-      resource; sync. Test against a local Radicale in the dev container.
-- [ ] `RemoveAccount` (also deletes the keychain entries), `SetAccountOnline`,
-      `SyncNow`.
-- [ ] `AuthService.WatchAuthRequests` / `CancelAuth`.
-- [ ] `AddGoogleAccount` / `StartLogin`: the bridge runs `KGAPI2::AuthJob`
-      (client ID/secret and scopes copied from kdepim-runtime's
-      `googlesettings.cpp` / `googlescopes.cpp`), catches the login URL with
-      `QDesktopServices::setUrlHandler`, sends it as an `AuthRequest`; on
-      success writes QtKeychain service `Akonadi Google`, key = e-mail,
-      binary `QDataStream` of `QMap{accessToken, refreshToken, scopes}`;
-      sets `Account` over D-Bus; restarts the resource. Check the redirect
-      works from a browser on the host (container on the host network).
-- [ ] Test: the stored Google account is read back by the resource (catches
-      changes to kdepim-runtime's format in a KDE upgrade).
-- [ ] `container/xdg-open`: fallback shim that sends any URL a resource
-      opens to the bridge (a Unix socket) as an `AuthRequest` without an
-      account.
-- [ ] HMI: account list + add-account screens (CalDAV form via the knob
-      keyboard). Google login waits for the HMI's browser (planned: used
-      only for OAuth logins and Wi-Fi captive portals); until then, test
-      with a desktop browser.
+- [x] Password store without a logged-in user: gnome-keyring
+      (D-Bus-activated) with an unencrypted keyring that
+      `container/keyring-init.sh` creates in `/data/share/keyrings`,
+      `QTKEYCHAIN_BACKEND=libsecret`. KWallet would prompt. README
+      "Password store".
+- [x] `AccountService.ListAccounts` / `WatchAccounts`: resources with type,
+      name, online, state, progress, status message, `last_error` (new:
+      DAV sync errors don't make the state BROKEN), `needs_login` for
+      Google accounts.
+- [x] `AddCalDavAccount`: login checked first (PROPFIND; UNAUTHENTICATED /
+      UNAVAILABLE), password stored before the settings
+      (`settingsVersion` 3), first sync. Tested against Radicale.
+- [x] `RemoveAccount` (waits until Akonadi has removed it; deletes the
+      keychain entries), `SetAccountOnline`, `SyncNow`.
+- [x] `AuthService.WatchAuthRequests` / `CancelAuth`.
+- [x] `AddGoogleAccount` / `StartLogin`: libkgapi `AuthJob` in the bridge,
+      the login page as an `AuthRequest`, then tokens stored as the
+      resource does, all calendars/task lists subscribed, resource
+      reconfigured. Tested without Google (refused login, cancel, replace).
+- [x] Test: the stored Google account is read back by the resource.
+- [x] `container/xdg-open` shim: D-Bus `OpenUrl` on the bridge.
+- [x] Image: no `kpasswdserver6` activation file (a 401 hung syncs for
+      minutes); patched KCalendarCore (valid VTIMEZONE for zones without
+      transitions, e.g. America/Regina; Radicale refused the events).
+- [ ] Google login for real, with a desktop browser on the host: open the
+      `AuthRequest` URL, log in, check the redirect reaches the bridge
+      (container on the host network) and the calendars sync. Needs a
+      Google account to try with.
+- [ ] Report the KCalendarCore VTIMEZONE bug upstream (with the patch).
+- [ ] Changing a CalDAV account's password (`UpdateCalDavAccount`?): the
+      resource caches it, so store it and `restartResource()`. Not in the
+      API yet.
+- [x] HMI: Calendar → Setup → Accounts (`AccountListScreen`: live list,
+      sync, offline/online, log in, remove; waiting logins with "Open in
+      Browser" (desktop) / "Cancel Login") and `AddCalDavAccountScreen`
+      (keyboard form; wrong password/unreachable server reported). Tried in
+      the HMI against Radicale.
+- [ ] HMI browser for Google logins (planned: used only for OAuth logins
+      and Wi-Fi captive portals); until then "Open in Browser" uses the
+      desktop's browser (laptop only).
+- [ ] HMI keyboard: the physical Return key doesn't submit (only the
+      on-screen Return does); typing works.
 - [ ] HMI browser: check Google accepts logins in it (Google blocks some
       embedded browsers by user agent).
 

@@ -12,6 +12,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
 #include <QLoggingCategory>
 #include <QTimer>
 
@@ -99,7 +100,88 @@ bool agentManagerReady()
     });
 }
 
-// Calls f once agentManagerReady().
+// Resources answer D-Bus between tasks; a busy one shouldn't stall the
+// bridge for D-Bus's default 25 s.
+constexpr int SettingTimeoutMs = 3000;
+// restartResource(): how long to let a busy resource finish before
+// aborting its task, and how long it may take in all.
+constexpr int RestartBusyMs = 5000;
+constexpr int RestartTimeoutMs = 30000;
+
+} // namespace
+
+void restartResource(const Akonadi::AgentInstance &instance, std::function<void(grpc::Status)> done)
+{
+    const QString id = instance.identifier();
+    const QString service = Akonadi::ServerManager::agentServiceName(Akonadi::ServerManager::Resource, id);
+    struct Restart {
+        bool requested = false;
+        bool aborted = false;
+        bool gone = false;
+        int waited = 0;
+    };
+    auto state = std::make_shared<Restart>();
+    auto *timer = new QTimer(QCoreApplication::instance());
+    auto *watcher = new QDBusServiceWatcher(service, QDBusConnection::sessionBus(),
+                                            QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration, timer);
+    auto finish = [timer, done = std::move(done)](const grpc::Status &status) {
+        timer->stop();
+        timer->deleteLater();
+        done(status);
+    };
+    QObject::connect(watcher, &QDBusServiceWatcher::serviceUnregistered, timer, [state] {
+        state->gone = true;
+    });
+    QObject::connect(watcher, &QDBusServiceWatcher::serviceRegistered, timer, [state, id, finish] {
+        if (state->gone) {
+            qCInfo(lcResources) << "Restarted" << id;
+            finish(grpc::Status::OK);
+        }
+    });
+    timer->setInterval(RegistrationPollMs);
+    QObject::connect(timer, &QTimer::timeout, timer, [state, id, finish] {
+        state->waited += RegistrationPollMs;
+        if (state->waited >= RestartTimeoutMs) {
+            finish(grpc::Status(grpc::StatusCode::INTERNAL, QStringLiteral("%1 didn't restart").arg(id).toStdString()));
+            return;
+        }
+        if (state->requested) {
+            return;
+        }
+        const auto current = Akonadi::AgentManager::self()->instance(id);
+        if (!current.isValid()) {
+            finish(grpc::Status(grpc::StatusCode::NOT_FOUND, QStringLiteral("%1 is gone").arg(id).toStdString()));
+            return;
+        }
+        if (current.status() == Akonadi::AgentInstance::Running) {
+            if (state->waited >= RestartBusyMs && !state->aborted) {
+                qCInfo(lcResources) << "Aborting what" << id << "is doing, to restart it";
+                current.abortCurrentTask();
+                state->aborted = true;
+            }
+            return;
+        }
+        state->requested = true;
+        current.restart();
+    });
+    timer->start();
+}
+
+QVariant resourceSetting(const Akonadi::AgentInstance &instance, const QString &getter)
+{
+    const QString service = Akonadi::ServerManager::agentServiceName(Akonadi::ServerManager::Resource, instance.identifier());
+    QDBusInterface iface(service, QStringLiteral("/Settings"), QString(), QDBusConnection::sessionBus());
+    if (!iface.isValid()) {
+        return {};
+    }
+    iface.setTimeout(SettingTimeoutMs);
+    const QDBusMessage reply = iface.call(getter);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
+        return {};
+    }
+    return reply.arguments().constFirst();
+}
+
 void whenAgentManagerReady(std::function<void(grpc::Status)> f)
 {
     if (agentManagerReady()) {
@@ -121,10 +203,8 @@ void whenAgentManagerReady(std::function<void(grpc::Status)> f)
     timer->start();
 }
 
-} // namespace
-
 // createResource() once AgentManager is ready.
-void createResourceNow(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done);
+void createResourceNow(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done, ResourcePrepare prepare = {});
 
 void configureResource(const Akonadi::AgentInstance &instance, const QVariantMap &settings, ResourceDone done)
 {
@@ -139,18 +219,18 @@ void configureResource(const Akonadi::AgentInstance &instance, const QVariantMap
     });
 }
 
-void createResource(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done)
+void createResource(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done, ResourcePrepare prepare)
 {
-    whenAgentManagerReady([type, name, settings, done = std::move(done)](grpc::Status status) mutable {
+    whenAgentManagerReady([type, name, settings, done = std::move(done), prepare = std::move(prepare)](grpc::Status status) mutable {
         if (!status.ok()) {
             done(status, {});
             return;
         }
-        createResourceNow(type, name, settings, std::move(done));
+        createResourceNow(type, name, settings, std::move(done), std::move(prepare));
     });
 }
 
-void createResourceNow(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done)
+void createResourceNow(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done, ResourcePrepare prepare)
 {
     const Akonadi::AgentType agentType = Akonadi::AgentManager::self()->type(type);
     if (!agentType.isValid()) {
@@ -158,22 +238,39 @@ void createResourceNow(const QString &type, const QString &name, const QVariantM
         return;
     }
     auto *job = new Akonadi::AgentInstanceCreateJob(agentType, QCoreApplication::instance());
-    QObject::connect(job, &KJob::result, job, [job, name, settings, done = std::move(done)]() mutable {
+    QObject::connect(job, &KJob::result, job, [job, name, settings, done = std::move(done), prepare = std::move(prepare)]() mutable {
         if (job->error()) {
             done(jobStatus(job), {});
             return;
         }
         Akonadi::AgentInstance instance = job->instance();
         qCInfo(lcResources) << "Created" << instance.identifier() << name;
-        instance.setName(name);
-        configureResource(instance, settings, [done = std::move(done)](grpc::Status status, Akonadi::AgentInstance instance) {
+        auto failed = [done](grpc::Status status, Akonadi::AgentInstance instance) {
+            qCWarning(lcResources) << "Setting up" << instance.identifier() << "failed; removing it:" << status.error_message().c_str();
+            Akonadi::AgentManager::self()->removeInstance(instance);
+            done(status, {});
+        };
+        auto configure = [instance, name, settings, done, failed](grpc::Status status) {
             if (!status.ok()) {
-                qCWarning(lcResources) << "Configuring" << instance.identifier() << "failed; removing it:" << status.error_message().c_str();
-                Akonadi::AgentManager::self()->removeInstance(instance);
-                instance = {};
+                failed(status, instance);
+                return;
             }
-            done(status, instance);
-        });
+            configureResource(instance, settings, [name, done, failed](grpc::Status status, Akonadi::AgentInstance instance) {
+                if (!status.ok()) {
+                    failed(status, instance);
+                    return;
+                }
+                // The agent stores its name; set before it's on D-Bus, the
+                // name only lasts until it restarts.
+                instance.setName(name);
+                done(status, instance);
+            });
+        };
+        if (prepare) {
+            prepare(instance, configure);
+        } else {
+            configure(grpc::Status::OK);
+        }
     });
     job->start();
 }

@@ -3,8 +3,11 @@
 // the real gRPC server on a free port, and client stubs.
 #pragma once
 
+#include "accountservice.h"
+#include "authservice.h"
 #include "calendarservice.h"
 #include "calendarstore.h"
+#include "googlelogin.h"
 #include "grpcserver.h"
 #include "resources.h"
 #include "todoservice.h"
@@ -19,8 +22,12 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 namespace e39pim::test {
 
@@ -64,6 +71,67 @@ inline QString iso(const google::protobuf::Timestamp &t)
     return QDateTime::fromSecsSinceEpoch(t.seconds(), QTimeZone::UTC).toString(Qt::ISODate);
 }
 
+// Reads a server stream on a thread of its own:
+//   StreamReader<v1::AuthEvent> events([&](grpc::ClientContext *c) { return stub->WatchAuthRequests(c, {}); });
+//   auto e = events.waitFor([](const v1::AuthEvent &e) { return e.has_opened(); });
+template<typename Msg>
+class StreamReader
+{
+public:
+    using Start = std::function<std::unique_ptr<grpc::ClientReader<Msg>>(grpc::ClientContext *)>;
+
+    explicit StreamReader(Start start)
+    {
+        m_thread = std::thread([this, start = std::move(start)] {
+            auto reader = start(&m_context);
+            Msg msg;
+            while (reader->Read(&msg)) {
+                std::lock_guard lock(m_mutex);
+                m_messages.append(msg);
+            }
+            reader->Finish();
+        });
+    }
+
+    ~StreamReader()
+    {
+        m_context.TryCancel();
+        m_thread.join();
+    }
+
+    QList<Msg> messages() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_messages;
+    }
+
+    // The first message from index `from` on that matches, waiting for it
+    // (with the Qt event loop running) up to timeoutMs.
+    std::optional<Msg> waitFor(const std::function<bool(const Msg &)> &matches, int timeoutMs = 10000, qsizetype from = 0) const
+    {
+        std::optional<Msg> found;
+        QTest::qWaitFor(
+            [&] {
+                const auto all = messages();
+                for (qsizetype i = from; i < all.size(); ++i) {
+                    if (matches(all[i])) {
+                        found = all[i];
+                        return true;
+                    }
+                }
+                return false;
+            },
+            timeoutMs);
+        return found;
+    }
+
+private:
+    grpc::ClientContext m_context;
+    mutable std::mutex m_mutex;
+    QList<Msg> m_messages;
+    std::thread m_thread;
+};
+
 class TestBridge
 {
 public:
@@ -104,15 +172,22 @@ public:
         store = std::make_unique<CalendarStore>();
         calendarService = std::make_unique<CalendarService>(*store);
         todoService = std::make_unique<TodoService>(*store);
+        authService = std::make_unique<AuthService>();
+        googleLogins = std::make_unique<GoogleLogins>(*authService);
+        accountService = std::make_unique<AccountService>(*googleLogins);
         server = std::make_unique<GrpcServer>();
         server->addService(calendarService.get());
         server->addService(todoService.get());
+        server->addService(accountService.get());
+        server->addService(authService.get());
         if (!server->start(QStringLiteral("127.0.0.1:0"))) {
             return false;
         }
         auto channel = grpc::CreateChannel("127.0.0.1:" + std::to_string(server->port()), grpc::InsecureChannelCredentials());
         calendars = v1::CalendarService::NewStub(channel);
         todos = v1::TodoService::NewStub(channel);
+        accounts = v1::AccountService::NewStub(channel);
+        auth = v1::AuthService::NewStub(channel);
         return true;
     }
 
@@ -143,9 +218,14 @@ public:
     std::unique_ptr<CalendarStore> store;
     std::unique_ptr<CalendarService> calendarService;
     std::unique_ptr<TodoService> todoService;
+    std::unique_ptr<AuthService> authService;
+    std::unique_ptr<GoogleLogins> googleLogins;
+    std::unique_ptr<AccountService> accountService;
     std::unique_ptr<GrpcServer> server;
     std::unique_ptr<v1::CalendarService::Stub> calendars;
     std::unique_ptr<v1::TodoService::Stub> todos;
+    std::unique_ptr<v1::AccountService::Stub> accounts;
+    std::unique_ptr<v1::AuthService::Stub> auth;
 
 private:
     QTemporaryDir m_dir;

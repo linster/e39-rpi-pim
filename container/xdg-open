@@ -1,0 +1,10 @@
+#!/bin/sh
+# xdg-open for the container: there's no browser here, so a web page that
+# anything (an account plugin) wants to show goes to the bridge, which
+# offers it to the HMI as an AuthRequest (AuthService). Other URLs fail.
+case "${1:-}" in
+    http://*|https://*) ;;
+    *) echo "xdg-open: can't open ${1:-nothing} here" >&2; exit 3 ;;
+esac
+exec dbus-send --session --print-reply=literal --dest=ca.stefanm.e39pim \
+    /AuthRequests ca.stefanm.e39pim.AuthRequests.OpenUrl string:"$1" >/dev/null

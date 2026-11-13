@@ -16,14 +16,18 @@ protobuf_generate(TARGET e39pim_api LANGUAGE grpc
 
 # Everything but main(), shared with the tests.
 add_library(e39pim_core STATIC
+    accountservice.cpp
     akonadiutil.cpp
+    authservice.cpp
     calendarcache.cpp
     calendarservice.cpp
     calendarstore.cpp
+    googlelogin.cpp
     grpcserver.cpp
     incidenceedit.cpp
     occurrences.cpp
     resources.cpp
+    secrets.cpp
     statusservice.cpp
     todoservice.cpp
 )
@@ -38,11 +42,15 @@ target_compile_definitions(e39pim_core
 target_link_libraries(e39pim_core PUBLIC
     e39pim_api
     gRPC::grpc++_reflection
-    Qt6::Core Qt6::Gui Qt6::DBus
+    Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network
     KF6::CoreAddons
     KF6::CalendarCore
     KPim6::CalendarUtils
     KPim6::AkonadiCore
+    KPim6::GAPICore
+    KPim6::GAPICalendar
+    KPim6::GAPITasks
+    Qt6Keychain::Qt6Keychain
 )
 
 add_executable(e39pim-bridge main.cpp)

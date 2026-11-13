@@ -15,6 +15,12 @@ ecm_add_test(incidenceedit_test.cpp
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 
+# Checks the patched KCalendarCore (container/patches) is the one in use.
+ecm_add_test(vtimezone_test.cpp
+    TEST_NAME vtimezone_test
+    LINK_LIBRARIES KF6::CalendarCore Qt6::Test
+)
+
 # Tests against an isolated Akonadi: akonaditest starts a private D-Bus and
 # Akonadi (environment: unittestenv/config.xml) and runs the test in it.
 # CTest name: akonadi-sqlite-<name>. From KPimAkonadiMacros.cmake (comes
@@ -34,3 +40,13 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 target_compile_definitions(writes_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
+# Needs the password store (gnome-keyring, D-Bus activated) and radicale:
+# both in the test image (scripts/test.sh).
+find_package(Qt6 REQUIRED COMPONENTS Network)
+add_akonadi_isolated_test(
+    SOURCE accounts_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
+)
+target_compile_definitions(accounts_test PRIVATE E39PIM_TESTDATA="${TESTDATA}" E39PIM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

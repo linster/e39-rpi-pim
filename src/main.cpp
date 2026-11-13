@@ -1,7 +1,10 @@
 // e39pim-bridge: serves calendars, events and to-dos from Akonadi over gRPC
 // to the e39-rpi HMI. See README.md.
 
+#include "accountservice.h"
+#include "authservice.h"
 #include "calendarservice.h"
+#include "googlelogin.h"
 #include "grpcserver.h"
 #include "resources.h"
 #include "statusservice.h"
@@ -115,10 +118,15 @@ int main(int argc, char *argv[])
     e39pim::CalendarStore calendarStore;
     e39pim::CalendarService calendarService(calendarStore);
     e39pim::TodoService todoService(calendarStore);
+    e39pim::AuthService authService;
+    e39pim::GoogleLogins googleLogins(authService);
+    e39pim::AccountService accountService(googleLogins);
     e39pim::GrpcServer server;
     server.addService(&statusService);
     server.addService(&calendarService);
     server.addService(&todoService);
+    server.addService(&accountService);
+    server.addService(&authService);
     if (!server.start(listen)) {
         return 1;
     }

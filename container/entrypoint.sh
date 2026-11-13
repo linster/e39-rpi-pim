@@ -9,6 +9,7 @@ log() { echo "entrypoint: $*" >&2; }
 
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
+/usr/libexec/e39pim/keyring-init.sh
 
 # A socket path, not an abstract socket: the container shares the host's
 # network namespace (for OAuth redirects), and abstract sockets would be

@@ -12,7 +12,38 @@ RUN apk add --no-cache \
         build-base cmake samurai extra-cmake-modules \
         qt6-qtbase-dev akonadi-dev kcoreaddons-dev \
         kcalendarcore-dev kcalutils-dev \
+        libkgapi-dev qtkeychain-dev \
         grpc-dev protobuf-dev
+
+# --- kcalendarcore: KCalendarCore with our patches ---------------------------
+# The same release as Alpine's package, built from KDE's tarball with
+# container/patches/kcalendarcore-*.patch applied. The test and runtime
+# stages put this library over the package's (same version, so the same
+# ABI). Stops if Alpine's version changes: update the version and checksum
+# below (and check the patches still apply/are still needed).
+FROM deps AS kcalendarcore
+ARG KCALENDARCORE_VERSION=6.26.0
+ARG KCALENDARCORE_SHA256=386be0eee392d8432b6b7fafd3dead95dd1fc74f81790928c580f81e6222a17c
+RUN apk add --no-cache libical-dev patch \
+ && installed="$(apk list --installed kcalendarcore | sed -n 's/^kcalendarcore-\([0-9.]*\)-r[0-9]* .*/\1/p')" \
+ && if [ "$installed" != "$KCALENDARCORE_VERSION" ]; then \
+        echo "Alpine has kcalendarcore $installed, the patched build is $KCALENDARCORE_VERSION: update KCALENDARCORE_VERSION/_SHA256" >&2; \
+        exit 1; \
+    fi
+WORKDIR /kcalendarcore
+COPY container/patches patches
+RUN wget -q "https://download.kde.org/stable/frameworks/${KCALENDARCORE_VERSION%.*}/kcalendarcore-${KCALENDARCORE_VERSION}.tar.xz" \
+ && echo "${KCALENDARCORE_SHA256}  kcalendarcore-${KCALENDARCORE_VERSION}.tar.xz" | sha256sum -c - \
+ && tar xf "kcalendarcore-${KCALENDARCORE_VERSION}.tar.xz" \
+ && cd "kcalendarcore-${KCALENDARCORE_VERSION}" \
+ && for p in ../patches/kcalendarcore-*.patch; do patch -p1 < "$p"; done \
+ && cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTING=OFF -DUSE_QML=OFF -DBUILD_PYTHON_BINDINGS=OFF \
+ && cmake --build build \
+ && mkdir -p /out \
+ && strip --strip-unneeded -o /out/libKF6CalendarCore.so.${KCALENDARCORE_VERSION} build/bin/libKF6CalendarCore.so.${KCALENDARCORE_VERSION}
 
 # --- build ------------------------------------------------------------------
 FROM deps AS build
@@ -39,8 +70,13 @@ RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]
 # and runs the tests with the source mounted (so source changes don't
 # rebuild the image). Also handy for a quick compile loop:
 #   podman run --rm -v "$PWD:/src:Z" -w /src e39pim-test:dev sh -c 'cmake ...'
+# gnome-keyring + libsecret: the password store (README "Password store");
+# radicale: a CalDAV server for the account tests.
 FROM deps AS test
-RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata
+RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata \
+        gnome-keyring libsecret radicale \
+ && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
+COPY --from=kcalendarcore /out/ /usr/lib/
 
 # --- runtime ----------------------------------------------------------------
 FROM ${ALPINE}
@@ -48,9 +84,13 @@ FROM ${ALPINE}
 # kdepim-runtime: the account plugins (resources). qt6-qtbase-sqlite:
 # Akonadi's database driver. tzdata: time zones for events (KCalendarCore
 # resolves TZIDs with it). tini: PID 1, reaps the processes Akonadi starts.
+# gnome-keyring + libsecret: the password store the resources and the bridge
+# keep passwords and tokens in (QtKeychain's libsecret backend; README
+# "Password store").
 RUN apk add --no-cache \
         akonadi kdepim-runtime qt6-qtbase-sqlite \
         dbus tini tzdata \
+        gnome-keyring libsecret qtkeychain libkgapi \
         grpc-cpp libprotobuf \
  # Akonadi starts every agent it finds here: keep only the ones we use
  # (README "Akonadi configuration in the container").
@@ -63,14 +103,22 @@ RUN apk add --no-cache \
     done \
  # Default resources Akonadi creates on first start (a local calendar,
  # address book, birthdays): accounts are made by the bridge instead.
- && rm -rf /usr/share/akonadi/firstrun
+ && rm -rf /usr/share/akonadi/firstrun \
+ # KIO asks kpasswdserver (a password dialog) when a server refuses a
+ # login; it isn't installed, but its D-Bus activation file is, and asking
+ # then stalls a sync for minutes. Without the file the login just fails.
+ && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
 
+COPY --from=kcalendarcore /out/ /usr/lib/
 COPY --from=build /out/usr/bin/e39pim-bridge /usr/bin/
 COPY container/akonadiserverrc /etc/xdg/akonadi/akonadiserverrc
-COPY container/entrypoint.sh /usr/libexec/e39pim/entrypoint.sh
+COPY container/entrypoint.sh container/keyring-init.sh /usr/libexec/e39pim/
+# Before /usr/bin in PATH: web pages anything in the container opens go to
+# the bridge (AuthService) instead.
+COPY container/xdg-open /usr/local/bin/xdg-open
 
 # Everything that must survive the container lives under /data (a volume):
-# Akonadi's database and file store, resource settings, (later) secrets.
+# Akonadi's database and file store, resource settings, the password store.
 RUN adduser -D -u 1000 -h /home/pim pim \
  && mkdir -p /data && chown pim:pim /data
 USER pim
@@ -80,6 +128,7 @@ ENV HOME=/home/pim \
     XDG_CACHE_HOME=/data/cache \
     XDG_RUNTIME_DIR=/tmp/runtime-pim \
     QT_QPA_PLATFORM=offscreen \
+    QTKEYCHAIN_BACKEND=libsecret \
     LANG=en_US.UTF-8 \
     E39PIM_GRPC_BIND=127.0.0.1:50052
 VOLUME /data

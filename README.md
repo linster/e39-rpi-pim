@@ -248,12 +248,85 @@ the resource (resources cache passwords).
     it early.
 - **Exchange (EWS)**: out of scope; its resource is the one that embeds
   QtWebEngine for OAuth (`resources/ews/ewsclient/auth/ewsoauth.cpp`).
-- **Password store**: QtKeychain picks its backend from the desktop session
-  (none in the container), overridable with `QTKEYCHAIN_BACKEND`
-  (`libsecret`, `gnome`, `kwallet6`, ...). Plan: `QTKEYCHAIN_BACKEND=libsecret`
-  and `gnome-keyring-daemon --components=secrets` unlocked with an empty
-  password at start (~3 MB on Alpine); KWallet is the alternative. Decided
-  and tested in phase 5. Its data lives in the persistent volume.
+- **Password store**: see "Password store" below.
+
+What phase 5 found out on the way (all in `tests/accounts_test.cpp`):
+
+- **DAV settings version.** A new DAV resource has `settingsVersion` 1; on
+  its next start it would "upgrade" the URLs and set `defaultUsername` to
+  `$default$`. The bridge sets `settingsVersion` to 3 (the current format).
+- **The login is checked first.** `AddCalDavAccount` sends one PROPFIND with
+  the user name and password: UNAUTHENTICATED if refused, UNAVAILABLE if
+  the server can't be reached, before anything is created. The resource's
+  own message for a refused login is useless ("HTTP error (0)").
+- **No password dialog.** On a 401, KIO asks `kpasswdserver` for a
+  password (a dialog). It isn't installed, but its D-Bus activation file
+  is, and the request then hangs for minutes. The image deletes
+  `org.kde.kpasswdserver6.service`, so it fails at once.
+- **Errors don't make accounts BROKEN.** The DAV resource reports a failed
+  sync as an error and goes back to Idle. `Account.last_error` keeps the
+  last error until a sync goes through without one.
+- **Restarts are ignored while a resource is busy** (`akonadi_control`'s
+  `restartWhenIdle()` drops them). `restartResource()` waits, aborts the
+  task if needed, and checks the process came back. Needed after changing a
+  DAV password, which the resource caches. The Google resource doesn't
+  need a restart: `reconfigure()` makes it read its account again.
+- **Google: only listed calendars sync.** The resource syncs the calendars
+  and task lists in its `Calendars`/`TaskLists` settings (chosen in its
+  setup dialog). After a login the bridge lists them with libkgapi and
+  subscribes to all.
+- **Google names itself** "Google Groupware (<e-mail>)" (or "(Not
+  configured)") whenever it loads its settings, so
+  `AddGoogleAccountRequest.name` isn't used.
+- **Names are set once the agent is on D-Bus**: the agent stores its name;
+  set earlier, it only lasted until the agent restarted.
+- **Pages without a login**: `container/xdg-open` (first in `PATH`) sends
+  any http(s) URL something in the container opens to the bridge
+  (`ca.stefanm.e39pim` `/AuthRequests` `OpenUrl` on D-Bus), shown as an
+  `AuthRequest` without an account.
+- **Time zones without transitions** (America/Regina, Phoenix, Tokyo, fixed
+  offsets): Qt reports no transitions before 1970, and KCalendarCore then
+  writes a VTIMEZONE with no STANDARD/DAYLIGHT, which RFC 5545 doesn't
+  allow; Radicale refuses such events. The image carries a patched
+  KCalendarCore (see "Patched KCalendarCore"). Google accounts aren't
+  affected (libkgapi sends JSON).
+
+### Password store
+
+Resources keep passwords and tokens in the password store through
+QtKeychain, so the bridge writes them there in their format
+(`src/secrets.cpp`).
+
+- **Backend: gnome-keyring through libsecret** (`QTKEYCHAIN_BACKEND=libsecret`,
+  set in the image). QtKeychain would otherwise guess from the desktop
+  session, and there is none.
+- **An unencrypted keyring.** Nobody is there to type a password when the
+  car starts, and gnome-keyring prompts (a GUI) to create or unlock an
+  encrypted one. `container/keyring-init.sh` (run by the entrypoint)
+  creates `$XDG_DATA_HOME/keyrings/login.keyring` in gnome-keyring's
+  plaintext format if it's missing, and makes it the default collection.
+  The passwords are then as safe as the rest of `/data` (Akonadi's copies
+  of the calendars are there too).
+- **Started by D-Bus**: `gnome-keyring-daemon --components=secrets` is
+  D-Bus-activated on first use; nothing starts it explicitly.
+- **Not as root**: gnome-keyring-daemon refuses to run as root in a
+  container (it can't drop capabilities). The image runs as `pim`;
+  `scripts/test.sh` runs the tests as the host user (`--userns keep-id`).
+- KWallet (installed anyway, a kdepim-runtime dependency) was the
+  alternative; it also prompts to create its wallet.
+
+### Patched KCalendarCore
+
+The image replaces Alpine's `libKF6CalendarCore.so` with the same release
+built from KDE's tarball plus `container/patches/kcalendarcore-*.patch`
+(Containerfile stage `kcalendarcore`). Same version, so same ABI; the stage
+stops the build if Alpine's version changes (update
+`KCALENDARCORE_VERSION`/`_SHA256`, check whether the patch is still
+needed). `tests/vtimezone_test.cpp` fails without the patch.
+
+- `kcalendarcore-vtimezone-without-transitions.patch`: a VTIMEZONE with one
+  STANDARD (the zone's fixed offset, from 1970) when there are no
+  transitions to write. Not reported upstream yet.
 
 ## Packaging
 
@@ -426,9 +499,9 @@ For a faster compile/fix loop than rebuilding the image, use
 ### Tests
 
 `scripts/test.sh` builds the Containerfile's `test` stage (build tools +
-Akonadi + the resources) and runs CMake and ctest in it with the source
-mounted, under `dbus-run-session`. Extra arguments go to ctest
-(`scripts/test.sh -R occurrences`).
+Akonadi + the resources + gnome-keyring + Radicale) and runs CMake and
+ctest in it with the source mounted, under `dbus-run-session`, as the host
+user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
 
 - `tests/occurrences_test.cpp`: the expansion (`src/occurrences.cpp`)
   straight from `testdata/calendar.ics`, without Akonadi: the week's
@@ -454,6 +527,17 @@ mounted, under `dbus-run-session`. Extra arguments go to ctest
   change one occurrence twice, delete single occurrences (also a moved
   one) and a whole series, to-dos (list order, create, update, complete,
   delete). `tests/testbridge.h` sets up the bridge for such tests.
+- `tests/accounts_test.cpp` (`akonadi-sqlite-accounts_test`): the password
+  store; `ListAccounts`/`WatchAccounts`/`SetAccountOnline`; CalDAV accounts
+  against a Radicale the test starts (the calendar shows up, an event
+  reaches the server, also in America/Regina; settings survive a restart;
+  a refused login and an unreachable server are refused up front; a
+  password changed on the server shows in `last_error` until fixed;
+  removing deletes the password); Google logins without Google (the login
+  page's URL, a refused login redirect, cancelling, a new login replacing
+  one); the stored Google account read back by the resource; `xdg-open`.
+- `tests/vtimezone_test.cpp`: the VTIMEZONEs KCalendarCore writes (checks
+  the patched library is in use).
 
 `testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
 Tokyo) have had the same rules for decades, so tzdata updates don't break
@@ -490,6 +574,11 @@ on permanent UTC-6.
 - gRPC shutdown waits for every call to finish, and calls finish on the Qt
   thread, so `GrpcServer::shutdown()` runs it on a thread of its own while
   the event loop keeps going.
+- Accounts: `src/accountservice.cpp` (AccountService),
+  `src/authservice.cpp` (AuthService: pages to show, the QDesktopServices
+  URL handler and `OpenUrl` on D-Bus), `src/googlelogin.cpp` (libkgapi's
+  `AuthJob`, then storing the account as the resource does),
+  `src/secrets.cpp` (QtKeychain, the resources' formats).
 - `src/resources.cpp` creates resources and sets their options over D-Bus
   (`/Settings`, `setX(...)`, `save()`, then `reconfigure()`), like
   Akonadi's own first-run code. Two waits: for the new agent's D-Bus service

@@ -16,16 +16,36 @@
 namespace e39pim {
 
 using ResourceDone = std::function<void(grpc::Status, Akonadi::AgentInstance)>;
+// Runs between creating an instance and configuring it (e.g. storing its
+// password, which needs the instance's ID); calls the function it's given
+// when done.
+using ResourcePrepare = std::function<void(const Akonadi::AgentInstance &, std::function<void(grpc::Status)>)>;
 
 // Creates an instance of agent type `type` (e.g. "akonadi_ical_resource")
-// named `name`, applies `settings` (setting name -> value, e.g.
-// {"Path", "/data/x.ics"}), then calls done. On failure after the instance
-// was created, it's removed again.
-void createResource(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done);
+// named `name`, runs `prepare` if given, applies `settings` (setting name ->
+// value, e.g. {"Path", "/data/x.ics"}), then calls done. On failure after
+// the instance was created, it's removed again.
+void createResource(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done, ResourcePrepare prepare = {});
 
 // Applies settings to an existing resource, saves them and makes it reload
 // them.
 void configureResource(const Akonadi::AgentInstance &instance, const QVariantMap &settings, ResourceDone done);
+
+// Restarts a resource (e.g. so it reads a new password or account), and
+// calls done once the new process is on D-Bus. akonadi_control ignores
+// restarts while a resource is busy, so this waits until it isn't, and
+// aborts what it's doing if that takes too long.
+void restartResource(const Akonadi::AgentInstance &instance, std::function<void(grpc::Status)> done);
+
+// Reads one setting (e.g. "account" for the getter account()) of a running
+// resource over D-Bus; invalid if it isn't running or has no such setting.
+// Blocks for up to a few seconds.
+QVariant resourceSetting(const Akonadi::AgentInstance &instance, const QString &getter);
+
+// Calls f once Akonadi::AgentManager knows every agent instance Akonadi has
+// (right after Akonadi has started it may not yet), or with UNAVAILABLE
+// after a while.
+void whenAgentManagerReady(std::function<void(grpc::Status)> f);
 
 // Development/tests: makes sure an iCal file resource named `name` for
 // `path` exists (creating it if needed) and syncs it.

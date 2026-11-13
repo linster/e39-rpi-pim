@@ -1,0 +1,44 @@
+KCalendarCore: write a valid VTIMEZONE for zones without transitions
+
+ICalTimeZoneParser::icalcomponentFromQTimeZone() writes one STANDARD or
+DAYLIGHT component per kind of transition. Qt reports no transitions
+before 1970, so zones whose last change was earlier (America/Regina,
+America/Phoenix, Asia/Tokyo, ...) and fixed-offset zones get a VTIMEZONE
+with no components, which RFC 5545 (3.6.5) doesn't allow. CalDAV servers
+that check (Radicale) refuse such events with 400 Bad Request.
+
+With no components written, write one STANDARD with the zone's offset
+from 1970-01-01. Upstream: not reported yet.
+
+Applies to KCalendarCore 6.26.0 (container/Containerfile, stage
+"kcalendarcore").
+
+--- a/src/icaltimezones.cpp
++++ b/src/icaltimezones.cpp
+@@ -428,6 +428,26 @@
+         icalcomponent_free(phaseComp);
+     }
+ 
++    // No transitions to write: a zone that has kept one offset (or one Qt
++    // knows no transitions of, e.g. none since 1970: America/Regina,
++    // Asia/Tokyo). A VTIMEZONE needs at least one STANDARD or DAYLIGHT
++    // (RFC 5545 3.6.5); without, strict servers refuse the whole object.
++    if (!icalcomponent_get_first_component(tzcomp, ICAL_XSTANDARD_COMPONENT) && !icalcomponent_get_first_component(tzcomp, ICAL_XDAYLIGHT_COMPONENT)) {
++        const QDateTime when = earliest.isValid() ? earliest : QDateTime::currentDateTimeUtc();
++        const int offset = tz.offsetFromUtc(when);
++        icalcomponent *phaseComp = icalcomponent_new(ICAL_XSTANDARD_COMPONENT);
++        const QString abbreviation = tz.abbreviation(when);
++        if (!abbreviation.isEmpty()) {
++            icalcomponent_add_property(phaseComp, icalproperty_new_tzname(abbreviation.toUtf8().constData()));
++        }
++        icalcomponent_add_property(phaseComp, icalproperty_new_tzoffsetfrom(offset));
++        icalcomponent_add_property(phaseComp, icalproperty_new_tzoffsetto(offset));
++        // From 1970-01-01 00:00 local time.
++        const QDateTime epochLocal = QDateTime(QDate(1970, 1, 1), QTime(0, 0), QTimeZone::UTC).addSecs(-offset);
++        icalcomponent_add_property(phaseComp, icalproperty_new_dtstart(writeLocalICalDateTime(epochLocal, offset)));
++        icalcomponent_add_component(tzcomp, phaseComp);
++    }
++
+     return tzcomp;
+ }
+ 

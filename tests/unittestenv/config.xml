@@ -4,4 +4,5 @@
   <datahome>xdglocal</datahome>
   <envvar name="AKONADI_DISABLE_AGENT_AUTOSTART">true</envvar>
   <envvar name="QT_QPA_PLATFORM">offscreen</envvar>
+  <envvar name="QTKEYCHAIN_BACKEND">libsecret</envvar>
 </config>
