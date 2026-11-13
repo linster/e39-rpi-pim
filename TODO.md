@@ -151,7 +151,7 @@ setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
       merged.
 - [ ] Bugs in the calendar screens found while testing, with causes and
       fix ideas: `composeApp/src/desktopMain/kotlin/ca/stefanm/ibus/gui/apps/pim/calendar/CALENDAR_BUGS.md`
-      on `pim-calendar` (GitHub issues on linster/e39-rpi). Main ones: the
+      on `pim-calendar` (GitHub issues linster/e39-rpi #12–#19). Main ones: the
       agenda layout crashes on events spanning several days; the week
       view's arrows don't load the days they move to.
 
