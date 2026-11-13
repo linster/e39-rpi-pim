@@ -1,7 +1,9 @@
 // e39pim-bridge: serves calendars, events and to-dos from Akonadi over gRPC
 // to the e39-rpi HMI. See README.md.
 
+#include "calendarservice.h"
 #include "grpcserver.h"
+#include "resources.h"
 #include "statusservice.h"
 
 #include <Akonadi/ServerManager>
@@ -68,6 +70,12 @@ int main(int argc, char *argv[])
                                           "%{if-critical}C%{endif}%{if-fatal}F%{endif} %{category}: %{message}"));
     }
 
+    // Qt shows debug messages of new categories by default; ours are only
+    // wanted on request (QT_LOGGING_RULES='e39pim.*=true').
+    if (qEnvironmentVariableIsEmpty("QT_LOGGING_RULES")) {
+        QLoggingCategory::setFilterRules(QStringLiteral("e39pim.*.debug=false"));
+    }
+
     QGuiApplication app(argc, argv);
     // KJobs (all Akonadi jobs) hold a QEventLoopLocker while they run; with
     // the quit lock on, the app quits when the last one finishes. A daemon
@@ -86,8 +94,12 @@ int main(int argc, char *argv[])
                                     QStringLiteral("host:port"));
     QCommandLineOption noStartOption(QStringLiteral("no-start-akonadi"),
                                      QStringLiteral("Don't start Akonadi (or restart it when it stops); only report its state."));
+    QCommandLineOption testCalendarOption(QStringLiteral("test-calendar"),
+                                          QStringLiteral("Development: add an iCal file as a calendar (\"Test calendar\") once Akonadi runs."),
+                                          QStringLiteral("file.ics"));
     parser.addOption(listenOption);
     parser.addOption(noStartOption);
+    parser.addOption(testCalendarOption);
     parser.process(app);
 
     QString listen = parser.value(listenOption);
@@ -99,10 +111,34 @@ int main(int argc, char *argv[])
     qCInfo(lcMain) << "e39pim-bridge" << E39PIM_VERSION << "starting";
 
     e39pim::StatusService statusService;
+    e39pim::CalendarService calendarService;
     e39pim::GrpcServer server;
     server.addService(&statusService);
+    server.addService(&calendarService);
     if (!server.start(listen)) {
         return 1;
+    }
+
+    if (const QString testCalendar = parser.value(testCalendarOption); !testCalendar.isEmpty()) {
+        auto setUp = [testCalendar] {
+            e39pim::ensureIcalResource(QStringLiteral("Test calendar"), testCalendar, [testCalendar](grpc::Status status, const Akonadi::AgentInstance &instance) {
+                if (status.ok()) {
+                    qCInfo(lcMain) << "Test calendar" << testCalendar << "is" << instance.identifier();
+                } else {
+                    qCWarning(lcMain) << "Test calendar" << testCalendar << "failed:" << status.error_message().c_str();
+                }
+            });
+        };
+        if (Akonadi::ServerManager::isRunning()) {
+            setUp();
+        } else {
+            // Once (the connection is gone after the first start).
+            auto *once = new QObject(&app);
+            QObject::connect(Akonadi::ServerManager::self(), &Akonadi::ServerManager::started, once, [once, setUp] {
+                setUp();
+                once->deleteLater();
+            });
+        }
     }
 
     bool shuttingDown = false;

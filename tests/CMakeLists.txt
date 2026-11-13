@@ -1,0 +1,24 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+include(ECMAddTests)
+
+set(TESTDATA ${PROJECT_SOURCE_DIR}/testdata)
+
+# Plain unit tests (no Akonadi).
+ecm_add_test(occurrences_test.cpp
+    TEST_NAME occurrences_test
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(occurrences_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
+# Tests against an isolated Akonadi: akonaditest starts a private D-Bus and
+# Akonadi (environment: unittestenv/config.xml) and runs the test in it.
+# CTest name: akonadi-sqlite-<name>. From KPimAkonadiMacros.cmake (comes
+# with find_package(KPim6Akonadi)).
+set(AKONADI_RUN_MYSQL_ISOLATED_TESTS FALSE)
+set(AKONADI_RUN_PGSQL_ISOLATED_TESTS FALSE)
+add_akonadi_isolated_test(
+    SOURCE calendarservice_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(calendarservice_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")

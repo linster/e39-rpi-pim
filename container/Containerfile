@@ -5,13 +5,17 @@
 
 ARG ALPINE=docker.io/library/alpine:3.24
 
-# --- build ------------------------------------------------------------------
-FROM ${ALPINE} AS build
+# --- deps: build tools and -dev packages --------------------------------------
+FROM ${ALPINE} AS deps
 
 RUN apk add --no-cache \
         build-base cmake samurai extra-cmake-modules \
         qt6-qtbase-dev akonadi-dev kcoreaddons-dev \
+        kcalendarcore-dev kcalutils-dev \
         grpc-dev protobuf-dev
+
+# --- build ------------------------------------------------------------------
+FROM deps AS build
 
 WORKDIR /src
 COPY CMakeLists.txt ./
@@ -29,14 +33,24 @@ RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]
  && cmake --build build \
  && DESTDIR=/out cmake --install build
 
+# --- test -------------------------------------------------------------------
+# The build tools plus what the tests run against: Akonadi, the iCal
+# resource, D-Bus. Not built by default; scripts/test.sh builds this stage
+# and runs the tests with the source mounted (so source changes don't
+# rebuild the image). Also handy for a quick compile loop:
+#   podman run --rm -v "$PWD:/src:Z" -w /src e39pim-test:dev sh -c 'cmake ...'
+FROM deps AS test
+RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata
+
 # --- runtime ----------------------------------------------------------------
 FROM ${ALPINE}
 
 # kdepim-runtime: the account plugins (resources). qt6-qtbase-sqlite:
-# Akonadi's database driver. tini: PID 1, reaps the processes Akonadi starts.
+# Akonadi's database driver. tzdata: time zones for events (KCalendarCore
+# resolves TZIDs with it). tini: PID 1, reaps the processes Akonadi starts.
 RUN apk add --no-cache \
         akonadi kdepim-runtime qt6-qtbase-sqlite \
-        dbus tini \
+        dbus tini tzdata \
         grpc-cpp libprotobuf \
  # Akonadi starts every agent it finds here: keep only the ones we use
  # (README "Akonadi configuration in the container").
@@ -66,6 +80,7 @@ ENV HOME=/home/pim \
     XDG_CACHE_HOME=/data/cache \
     XDG_RUNTIME_DIR=/tmp/runtime-pim \
     QT_QPA_PLATFORM=offscreen \
+    LANG=en_US.UTF-8 \
     E39PIM_GRPC_BIND=127.0.0.1:50052
 VOLUME /data
 

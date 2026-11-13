@@ -73,31 +73,49 @@ Repos:
 Done: `GetStatus` shows `AKONADI_STATE_RUNNING`, KDE Gear 26.04.2,
 `QSQLITE`.
 
-## Phase 2: read calendars and events
+## Phase 2: read calendars and events (done 2026-11-12)
 
-- [ ] `testdata/`: `.ics` files with: timed events, all-day and multi-day
-      events, events across midnight, time zones other than local, a weekly
-      and a monthly repeating event, a repeat with an exception and an
-      EXDATE, a to-do or two.
-- [ ] `scripts/run-dev.sh --test-calendar`: adds an `akonadi_ical_resource`
-      pointing at `testdata/`.
-- [ ] `CalendarService.ListCalendars`: collections with
-      `text/calendar` / `application/x-vnd.akonadi.calendar.event` MIME
-      types; name, account, colour (`CollectionColorAttribute`, else
-      palette), read-only flag (collection rights).
-- [ ] `CalendarService.ListEvents(start, end, calendar_ids)`: fetch items
-      with payload, expand with `KCalendarCore::OccurrenceIterator`, return
-      occurrences sorted by start. Timed → UTC instants + tz ID; all-day →
-      dates.
-- [ ] Cache parsed incidences per collection in the bridge (invalidated by
-      the monitor) so moving through weeks doesn't refetch everything.
-- [ ] `CalendarService.GetEvent`: full details (title, location,
-      description, attendees count, recurrence summary, revision).
-- [ ] `CalendarService.WatchChanges`: `Akonadi::Monitor` on calendar
-      collections → "calendars changed" / "events changed in calendar X
-      between A and B". Coalesce bursts (a sync changes hundreds of items).
-- [ ] Tests (`tests/`): run under `akonaditest` with the iCal resource on
-      `testdata/`; check every case in the testdata list above.
+- [x] `testdata/calendar.ics` (+ README): timed, UTC, another zone,
+      floating, across midnight, all-day single/multi-day, weekly with an
+      exception and an EXDATE, monthly (3rd Thursday), weekly all-day, an
+      event starting before the test week, colour/reminders/organizer, 3
+      to-dos. Zones with stable rules (Phoenix, Tokyo); Edmonton broke when
+      tzdata 2026f moved Alberta to permanent UTC-6.
+- [x] `scripts/run-dev.sh --test-calendar`: fresh copy into the data
+      directory, bridge `--test-calendar` creates (or reuses) an
+      `akonadi_ical_resource` for it.
+- [x] `src/resources.cpp`: create/configure resources over D-Bus
+      `/Settings` (reused for accounts in phase 5); waits for the agent's
+      D-Bus service and for `AgentManager` to know all instances (else
+      duplicates).
+- [x] `ListCalendars`: name, account, colour, read-only, has events/to-dos.
+- [x] `ListEvents`: own expansion (`src/occurrences.cpp`), not
+      `OccurrenceIterator` (misses repeats that start before the range);
+      validates range (< 366 days), zone and calendar IDs.
+- [x] Cache per collection (`src/calendarcache.cpp`), kept up to date by an
+      `Akonadi::Monitor`; reloads if changed while loading; cleared when
+      Akonadi stops.
+- [x] `GetEvent`: details, RRULE, recurrence text (KCalUtils), reminders;
+      with `recurrence_id`: the exception or the series at that time;
+      NOT_FOUND for EXDATEs and times off the schedule. Added
+      `GetEventRequest.time_zone` (floating times).
+- [x] `WatchChanges`: `ready` first; calendars/events/to-dos changed,
+      coalesced 300 ms, only while someone watches; event ranges cover old
+      and new times, unset when unknown.
+- [x] Tests: `occurrences_test` (expansion, no Akonadi) and
+      `akonadi-sqlite-calendarservice_test` (gRPC against an isolated
+      Akonadi via `akonaditest`); `scripts/test.sh`. Stable over repeated
+      runs.
+- [x] Container: `tzdata`, `LANG=en_US.UTF-8`; `run-dev.sh --tz local`.
+
+Notes for later:
+
+- The iCal resource re-reads its whole file on any change, so file edits
+  give "unknown range" notices; CalDAV is per item (check in phase 5).
+- `thisAndFuture` exceptions (RANGE=THISANDFUTURE) are treated like single
+  exceptions; KDE apps rarely write them. Revisit if a server does.
+- The production systemd unit needs `--tz local` too (phase 6), so
+  `recurrence_text` and "the bridge's zone" are the Pi's.
 
 ## Phase 3: HMI reads real data (`~/BMW/e39-rpi`)
 
@@ -190,7 +208,7 @@ container.
 - [ ] Power-cut test: pull power during a sync; Akonadi and the bridge must
       come back with no database repair needed.
 - [ ] `systemd/e39pim.service` for the host: `podman run` with host network,
-      the volume, `--log-driver=journald`; `After=` the HMI, low
+      `--tz local`, the volume, `--log-driver=journald`; `After=` the HMI, low
       `CPUWeight`, `MemoryMax`; `ExecStop` stops Akonadi cleanly.
 - [ ] Write down what `meta-e39rpi-pim` needs (for when the Yocto repo can
       be changed):

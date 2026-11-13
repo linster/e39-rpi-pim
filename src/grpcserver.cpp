@@ -53,7 +53,8 @@ bool GrpcServer::start(const QString &listenAddress)
         m_server.reset();
         return false;
     }
-    qCInfo(lcGrpc) << "Listening on" << listenAddress;
+    m_port = port;
+    qCInfo(lcGrpc) << "Listening on" << listenAddress << "port" << port;
     return true;
 }
 

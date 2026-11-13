@@ -1,0 +1,92 @@
+#include "akonadiutil.h"
+
+#include <Akonadi/ServerManager>
+#include <KJob>
+
+#include <array>
+#include <charconv>
+
+namespace e39pim {
+
+grpc::Status akonadiAvailable()
+{
+    if (Akonadi::ServerManager::state() != Akonadi::ServerManager::Running) {
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "Akonadi isn't running");
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status jobStatus(KJob *job)
+{
+    if (!job->error()) {
+        return grpc::Status::OK;
+    }
+    return grpc::Status(grpc::StatusCode::INTERNAL, job->errorString().toStdString());
+}
+
+grpc::Status invalidArgument(const QString &message)
+{
+    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, message.toStdString());
+}
+
+grpc::Status notFound(const QString &message)
+{
+    return grpc::Status(grpc::StatusCode::NOT_FOUND, message.toStdString());
+}
+
+std::string toApiId(qint64 id)
+{
+    return std::to_string(id);
+}
+
+std::optional<qint64> fromApiId(const std::string &id)
+{
+    qint64 value = 0;
+    const auto *end = id.data() + id.size();
+    const auto [ptr, ec] = std::from_chars(id.data(), end, value);
+    if (id.empty() || ec != std::errc() || ptr != end || value < 0) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+void setTimestamp(google::protobuf::Timestamp *timestamp, const QDateTime &dateTime)
+{
+    const qint64 ms = dateTime.toMSecsSinceEpoch();
+    qint64 seconds = ms / 1000;
+    qint64 millis = ms % 1000;
+    if (millis < 0) {
+        seconds -= 1;
+        millis += 1000;
+    }
+    timestamp->set_seconds(seconds);
+    timestamp->set_nanos(static_cast<int32_t>(millis * 1000000));
+}
+
+QDateTime fromTimestamp(const google::protobuf::Timestamp &timestamp)
+{
+    return QDateTime::fromMSecsSinceEpoch(timestamp.seconds() * 1000 + timestamp.nanos() / 1000000, QTimeZone::UTC);
+}
+
+uint32_t toArgb(const QColor &color)
+{
+    return static_cast<uint32_t>(color.rgba());
+}
+
+uint32_t paletteColor(qint64 collectionId)
+{
+    // Distinct, readable on the HMI's dark themes.
+    static constexpr std::array<uint32_t, 8> palette = {
+        0xFF4FC3F7, // light blue
+        0xFFFFB74D, // orange
+        0xFF81C784, // green
+        0xFFE57373, // red
+        0xFFBA68C8, // purple
+        0xFFFFF176, // yellow
+        0xFF4DB6AC, // teal
+        0xFFF06292, // pink
+    };
+    return palette[static_cast<size_t>(collectionId) % palette.size()];
+}
+
+} // namespace e39pim

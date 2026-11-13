@@ -18,8 +18,16 @@ list(APPEND CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui DBus)
 find_package(KF6CoreAddons REQUIRED)
+find_package(KF6CalendarCore REQUIRED)
+find_package(KPim6CalendarUtils REQUIRED)
 find_package(KPim6Akonadi REQUIRED)
 find_package(Protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
 
 add_subdirectory(src)
+
+option(BUILD_TESTING "Build the tests (scripts/test.sh)" OFF)
+if(BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

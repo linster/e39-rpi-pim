@@ -1,0 +1,7 @@
+<!-- akonaditest environment for the isolated Akonadi tests: no agents are
+     preconfigured; the tests create theirs the way the bridge does. -->
+<config>
+  <datahome>xdglocal</datahome>
+  <envvar name="AKONADI_DISABLE_AGENT_AUTOSTART">true</envvar>
+  <envvar name="QT_QPA_PLATFORM">offscreen</envvar>
+</config>

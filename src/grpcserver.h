@@ -21,8 +21,14 @@ public:
     ~GrpcServer() override;
 
     void addService(grpc::Service *service);
-    // false if it can't listen (address in use, malformed address).
+    // false if it can't listen (address in use, malformed address). Port 0
+    // picks a free port; see port().
     bool start(const QString &listenAddress);
+    // The port it listens on, after start().
+    int port() const
+    {
+        return m_port;
+    }
     // Stops accepting calls, cancels running ones after a grace period and
     // emits stopped() once every call has finished. Calls finish on the Qt
     // thread, so the event loop must keep running until then.
@@ -34,6 +40,7 @@ Q_SIGNALS:
 private:
     std::vector<grpc::Service *> m_services;
     std::unique_ptr<grpc::Server> m_server;
+    int m_port = 0;
     std::thread m_shutdownThread;
 };
 

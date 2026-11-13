@@ -17,8 +17,9 @@
 //
 // Event IDs: event_id names the event (a whole series for repeating
 // events); an occurrence of a repeating event also has recurrence_id, its
-// original start (as in iCalendar's RECURRENCE-ID). The pair names one
-// occurrence.
+// original start (as in iCalendar's RECURRENCE-ID), even if that occurrence
+// was moved. The pair names one occurrence. For all-day series,
+// recurrence_id is the occurrence's original date at 00:00 UTC.
 //
 // Revisions: every event has a revision that changes whenever the event
 // does (edits here, edits on another device that arrive by sync). Changes
@@ -173,6 +174,9 @@ message ListEventsResponse {
 message GetEventRequest {
   string event_id = 1;
   google.protobuf.Timestamp recurrence_id = 2;  // optional
+  // As in ListEventsRequest: where floating times are. Empty = the
+  // bridge's zone.
+  string time_zone = 3;
 }
 
 message CreateEventRequest {

@@ -14,21 +14,35 @@ protobuf_generate(TARGET e39pim_api LANGUAGE grpc
     PLUGIN "protoc-gen-grpc=\$<TARGET_FILE:gRPC::grpc_cpp_plugin>"
     IMPORT_DIRS ${PROTO_DIR} PROTOC_OUT_DIR ${GEN_DIR})
 
-add_executable(e39pim-bridge
-    main.cpp
+# Everything but main(), shared with the tests.
+add_library(e39pim_core STATIC
+    akonadiutil.cpp
+    calendarcache.cpp
+    calendarservice.cpp
     grpcserver.cpp
+    occurrences.cpp
+    resources.cpp
     statusservice.cpp
 )
-target_compile_definitions(e39pim-bridge PRIVATE
-    E39PIM_VERSION="${E39PIM_VERSION}"
-    E39PIM_KDE_GEAR_VERSION="${E39PIM_KDE_GEAR_VERSION}"
-    QT_NO_KEYWORDS  # Qt's signals/slots macros clash with gRPC/abseil headers
+target_include_directories(e39pim_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(e39pim_core
+    PUBLIC
+        QT_NO_KEYWORDS  # Qt's signals/slots macros clash with gRPC/abseil headers
+    PRIVATE
+        E39PIM_VERSION="${E39PIM_VERSION}"
+        E39PIM_KDE_GEAR_VERSION="${E39PIM_KDE_GEAR_VERSION}"
 )
-target_link_libraries(e39pim-bridge PRIVATE
+target_link_libraries(e39pim_core PUBLIC
     e39pim_api
     gRPC::grpc++_reflection
     Qt6::Core Qt6::Gui Qt6::DBus
     KF6::CoreAddons
+    KF6::CalendarCore
+    KPim6::CalendarUtils
     KPim6::AkonadiCore
 )
+
+add_executable(e39pim-bridge main.cpp)
+target_compile_definitions(e39pim-bridge PRIVATE E39PIM_VERSION="${E39PIM_VERSION}")
+target_link_libraries(e39pim-bridge PRIVATE e39pim_core)
 install(TARGETS e39pim-bridge RUNTIME DESTINATION bin)

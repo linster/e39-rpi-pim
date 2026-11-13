@@ -6,10 +6,11 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 1 done.** The container runs Akonadi and the bridge; the
-bridge serves `StatusService` (Akonadi's state). Calendars, events and
-accounts come next; the work plan is in [`TODO.md`](TODO.md). This README
-describes the design the code follows.
+**Status: phase 2 done.** The container runs Akonadi and the bridge; the
+bridge serves `StatusService` (Akonadi's state) and reads calendars and
+events (`CalendarService`: `ListCalendars`, `ListEvents`, `GetEvent`,
+`WatchChanges`). Next: the HMI side (phase 3), then writing events and
+to-dos, then accounts. The work plan is in [`TODO.md`](TODO.md).
 
 ## Architecture
 
@@ -58,15 +59,15 @@ C++ is Akonadi's native API, and the part we need is small (fetch, monitor,
 create/modify/delete jobs). KDE upgrades only need C++ source compatibility
 and stay inside this repo.
 
-## Repository layout (planned)
+## Repository layout
 
 ```
 proto/e39pim_api/v1/   gRPC API; this repo owns it, the HMI copies it
 src/                   e39pim-bridge (C++20, Qt 6, CMake)
-container/             Containerfile, entrypoint, Akonadi config
-scripts/               check-proto.sh, build-container.sh, run-dev.sh
-tests/                 (phase 2) bridge tests against an isolated Akonadi
-testdata/              (phase 2) .ics files for the local-file calendar resource
+tests/                 unit tests and tests against an isolated Akonadi
+testdata/              calendar.ics used by the tests and run-dev.sh --test-calendar
+container/             Containerfile (deps, build, test, runtime stages), entrypoint, Akonadi config
+scripts/               check-proto.sh, build-container.sh, run-dev.sh, test.sh
 systemd/               (phase 6) host units (podman) for the Yocto layer
 ```
 
@@ -110,20 +111,28 @@ Contacts (and maybe mail) come later as new services in `v1`.
 
 ### Events
 
-- **Repeating events are expanded in the bridge** (KCalendarCore's
-  `OccurrenceIterator`). `ListEvents(start, end, calendar_ids)` returns one
-  `EventOccurrence` per occurrence with concrete times, so the HMI never
-  parses iCalendar or RRULEs.
+- **Repeating events are expanded in the bridge** (`src/occurrences.cpp`).
+  `ListEvents(start, end, calendar_ids)` returns one `EventOccurrence` per
+  occurrence overlapping the range, with concrete times, so the HMI never
+  parses iCalendar or RRULEs. Not KCalendarCore's `OccurrenceIterator`: it
+  returns repeats only if they *start* in the range (a weekend trip that
+  began Friday would be missing on Saturday) and doesn't place floating
+  times in a zone. Ours asks `Recurrence::timesInInterval` for a wider
+  window and checks overlap itself; exceptions (moved or changed
+  occurrences, stored as items of their own with the series' UID) are
+  occurrences at their own times; EXDATEs drop out.
 - Timed events: start/end as UTC instants (`google.protobuf.Timestamp`) plus
   the event's original time zone ID. All-day events: start/end dates
   (end exclusive) and `all_day = true`. This maps onto the HMI's
   `AgendaCalendarEventData` (`start`/`end` `Instant`s).
-- `ListEvents` takes the HMI's time zone, which decides which days all-day
-  events fall on and where "floating" times (no zone in the iCalendar data)
-  are. So the container's zone doesn't have to match the HMI's.
-- IDs: `event_id` is the Akonadi item ID (int64, as a string so it can
-  change later); an occurrence adds `recurrence_id` (the occurrence's
-  original start). `calendar_id` is the Akonadi collection ID.
+- `ListEvents` and `GetEvent` take the HMI's time zone, which decides which
+  days all-day events fall on and where "floating" times (no zone in the
+  iCalendar data) are. So the container's zone doesn't have to match the
+  HMI's.
+- IDs: `event_id` is the Akonadi item ID of the event (for repeating events,
+  the series, also for its moved occurrences); an occurrence adds
+  `recurrence_id` (its original start; all-day: the date at 00:00 UTC).
+  `calendar_id` is the Akonadi collection ID.
 - Every event carries the item's `revision`. `UpdateEvent`/`DeleteEvent`
   send it back, and the bridge refuses the change if the event changed
   meanwhile (e.g. a sync came in) instead of overwriting it.
@@ -136,7 +145,15 @@ Contacts (and maybe mail) come later as new services in `v1`.
 - `WatchChanges` streams "calendar list changed" and "events changed in
   calendar X between A and B" from an `Akonadi::Monitor`; the HMI then
   re-queries what's on screen. No event data in the stream, which keeps it
-  simple and correct.
+  simple and correct. Notices are collected for 300 ms (a sync changes many
+  items) and only while someone watches (a new stream starts with `ready`:
+  query now). The range is unknown (unset) when a repeating event changed
+  or the old version wasn't cached. The iCal file resource re-reads the
+  whole file when it changes, so file edits give "unknown"; CalDAV changes
+  arrive per item.
+- **Cache** (`src/calendarcache.cpp`): the bridge loads a calendar's
+  incidences the first time a request needs them and keeps them up to date
+  from the monitor, so moving through weeks doesn't fetch everything again.
 
 ## Accounts and OAuth
 
@@ -302,11 +319,15 @@ full for each process (56–76 MB each here) and overstates it.
 | dbus-daemon, tini, entrypoint | ~2 MB | |
 | **Total, no accounts** | **~118 MB** | |
 
+Phase 2 (same machine, with the test calendar): `akonadi_ical_resource`
+27 MB, the bridge 41 MB (KCalendarCore/KCalUtils loaded, 15 incidences
+cached); total ~143 MB with one account plugin.
+
 Estimates for the rest:
 
 | Process | PSS |
 | --- | --- |
-| Account plugin (resource), per account | 20–40 MB each |
+| Account plugin (resource), per account | 20–40 MB each (iCal: 27 MB measured) |
 | Bridge's event cache (a few thousand events) | +5–10 MB |
 | Password store (gnome-keyring), podman's `conmon` | 5–10 MB |
 | **Total, 1–2 accounts** | **~150–210 MB** |
@@ -336,11 +357,21 @@ Needs podman. Everything builds and runs in containers; nothing KDE is
 installed on the laptop.
 
 ```sh
-scripts/build-container.sh      # build e39pim:dev (Akonadi + bridge), ~1.5 GB
-scripts/run-dev.sh              # run it in the foreground; Ctrl-C stops it cleanly
-scripts/run-dev.sh --detach     # ... in the background: podman logs -f e39pim-dev
-podman stop e39pim-dev          # stop (bridge, then Akonadi, then D-Bus; ~6 s)
+scripts/build-container.sh          # build e39pim:dev (Akonadi + bridge), ~1.5 GB
+scripts/run-dev.sh                  # run it in the foreground; Ctrl-C stops it cleanly
+scripts/run-dev.sh --detach         # ... in the background: podman logs -f e39pim-dev
+scripts/run-dev.sh --test-calendar  # ... with testdata/calendar.ics as "Test calendar"
+podman stop e39pim-dev              # stop (bridge, then Akonadi, then D-Bus; ~6 s)
+scripts/test.sh                     # build and run the tests (in a container)
 ```
+
+`--test-calendar` copies `testdata/calendar.ics` to
+`~/.local/share/e39pim-dev/testdata/` on every start and passes it to the
+bridge (`--test-calendar /data/testdata/calendar.ics`), which creates an
+iCal file resource for it, or reuses the one from last time. The resource
+watches the file: edit the copy and the bridge sees the change.
+`run-dev.sh` gives the container the host's time zone (`--tz local`), so
+"the bridge's zone" is yours, as it will be the Pi's on the Pi.
 
 The bridge serves gRPC on `localhost:50052` (host network, as on the Pi)
 with server reflection on, so grpcurl needs no `.proto` files:
@@ -350,20 +381,48 @@ GRPCURL="podman run --rm --network host docker.io/fullstorydev/grpcurl:latest"
 $GRPCURL -plaintext localhost:50052 list
 $GRPCURL -plaintext localhost:50052 e39pim.v1.StatusService/GetStatus
 $GRPCURL -plaintext localhost:50052 e39pim.v1.StatusService/WatchStatus
+$GRPCURL -plaintext localhost:50052 e39pim.v1.CalendarService/ListCalendars
+$GRPCURL -plaintext -d '{"start":"2026-11-16T07:00:00Z","end":"2026-11-23T07:00:00Z","time_zone":"America/Phoenix"}' \
+    localhost:50052 e39pim.v1.CalendarService/ListEvents
+$GRPCURL -plaintext -d '{"event_id":"10"}' localhost:50052 e39pim.v1.CalendarService/GetEvent  # an event_id from ListEvents
+$GRPCURL -plaintext localhost:50052 e39pim.v1.CalendarService/WatchChanges
 ```
 
 Data (Akonadi's database, account settings) persists in
 `~/.local/share/e39pim-dev` (the container's `/data`), owned by you on the
 host; delete it to start over.
 
-For a faster compile/fix loop than rebuilding the image, compile in the build
-stage with the source mounted (output in `build-container/`, git-ignored):
+For a faster compile/fix loop than rebuilding the image, use
+`scripts/test.sh`: it compiles with the source mounted (output in
+`build-test/`, git-ignored, reused between runs) and runs the tests.
 
-```sh
-podman build --target build -f container/Containerfile -t e39pim-build:dev .
-podman run --rm -v "$PWD:/src:Z" -w /src e39pim-build:dev \
-    sh -c 'cmake -S . -B build-container -G Ninja && cmake --build build-container'
-```
+### Tests
+
+`scripts/test.sh` builds the Containerfile's `test` stage (build tools +
+Akonadi + the resources) and runs CMake and ctest in it with the source
+mounted, under `dbus-run-session`. Extra arguments go to ctest
+(`scripts/test.sh -R occurrences`).
+
+- `tests/occurrences_test.cpp`: the expansion (`src/occurrences.cpp`)
+  straight from `testdata/calendar.ics`, without Akonadi: the week's
+  occurrences in order with their UTC times, a repeat starting before the
+  range, EXDATE, a moved occurrence, floating times in two zones, all-day
+  range boundaries.
+- `tests/calendarservice_test.cpp` (ctest name
+  `akonadi-sqlite-calendarservice_test`): runs under `akonaditest`, which
+  starts an isolated Akonadi (environment: `tests/unittestenv/`). The test
+  creates an iCal resource on a copy of `testdata/calendar.ics` the way the
+  bridge does, starts the real gRPC server on a free port and calls it:
+  `ListCalendars`, `ListEvents` (and its errors), `GetEvent` (details, an
+  exception, a series time, EXDATE / unknown IDs), `WatchChanges` (an event
+  moved through Akonadi gives one notice with the old and new times). The
+  blocking gRPC calls run on another thread while the test's main thread
+  runs the Qt event loop the bridge answers on.
+
+`testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
+Tokyo) have had the same rules for decades, so tzdata updates don't break
+the tests: America/Edmonton was used first, until tzdata 2026f put Alberta
+on permanent UTC-6.
 
 ### How the container runs
 
@@ -395,10 +454,17 @@ podman run --rm -v "$PWD:/src:Z" -w /src e39pim-build:dev \
 - gRPC shutdown waits for every call to finish, and calls finish on the Qt
   thread, so `GrpcServer::shutdown()` runs it on a thread of its own while
   the event loop keeps going.
-
-Tests (phase 2) will run the bridge against an isolated Akonadi started by
-Akonadi's `akonaditest` runner with the local-file iCal resource
-(`akonadi_ical_resource`) on `testdata/`, so they need no network accounts.
+- `src/resources.cpp` creates resources and sets their options over D-Bus
+  (`/Settings`, `setX(...)`, `save()`, then `reconfigure()`), like
+  Akonadi's own first-run code. Two waits: for the new agent's D-Bus service
+  (it registers a little after creation), and, before looking for existing
+  resources, for `AgentManager` to know all of `akonadi_control`'s
+  instances (right after Akonadi starts it knows the types but not yet the
+  instances; looking then created duplicates).
+- Akonadi details that cost time: an item fetched by ID has a placeholder
+  parent collection (ID -3) unless the fetch scope asks for the parent
+  (`setAncestorRetrieval(Parent)`); `mutable_*()` on a protobuf message sets
+  the field, so all-day events must not touch `start`/`end`.
 
 ## License
 
