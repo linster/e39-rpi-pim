@@ -210,8 +210,13 @@ Known issues / later:
 - [ ] Editor: no delete button, no "this occurrence or the whole series"
       choice (saves this occurrence), all-day events become timed if their
       times are changed in it.
-- [ ] `TodoItemEditorScreen` is still a stub (to-dos can be created and
-      ticked from the list; editing them is debug-window only).
+- [x] To-do list: clicking a to-do opens a side pane (Toggle ticked,
+      Edit..., Go back); `TodoItemEditorScreen` creates/edits to-dos
+      (summary, due day/time or none, priority, notes, done; Delete asks
+      first). HMI commit a156d28.
+- [ ] `HalfScreenMenu.TwoColumn` keeps the items (labels, handlers) of its
+      first composition; screens with changing labels must wrap it in
+      `key(...)` (done in the to-do editor). Shared widget; not changed.
 
 ## Phase 5: accounts, OAuth, secrets
 
