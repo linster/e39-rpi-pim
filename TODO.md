@@ -311,10 +311,208 @@ Known issues / later:
   - Replace the Python plan in `layers/meta-e39rpi-pim/README.md` and the
     TODO/README lines that mention it.
 
+## Phase 7: mail in the bridge (Akonadi → gRPC)
+
+Read mail from Akonadi and send it, for the HMI's e39.pim.email app. Same
+shape as calendars: Akonadi on the Qt thread, gRPC callbacks handed over
+(`qtcall.h`), a change stream, tests under `akonaditest`. Accounts are
+phase 8; this phase tests against a maildir/mbox resource, and IMAP
+against a local server.
+
+What Akonadi gives us (KDE Gear 26.04.2, all packaged in Alpine 3.24:
+`akonadi-mime`, `kmime`, `kmailtransport`, `kidentitymanagement`,
+`kimap`, `mimetreeparser`):
+- Mail folders are collections (mime type `message/rfc822`), messages are
+  items with a `KMime::Message` payload and flags (`\Seen`, `\Flagged`,
+  `$ANSWERED`, ...). Special folders (inbox, sent, drafts, trash, outbox)
+  via `Akonadi::SpecialMailCollections` / `SpecialCollectionAttribute`.
+- Items have parts: `PLD:ENVELOPE` (from, to, subject, date), `PLD:HEAD`,
+  `PLD:RFC822` (the whole message). The IMAP resource syncs envelopes and
+  fetches bodies when asked (fetch scope `fetchPayloadPart`), so lists stay
+  cheap and only opened messages are downloaded.
+- Sending: `MailTransport::MessageQueueJob` puts the message in the outbox
+  with the transport and the sent folder; `akonadi_maildispatcher_agent`
+  (another process) sends it over SMTP and moves it to "sent".
+- Don't use messagelib's `MessageViewer` (QtWebEngine). The bridge extracts
+  text itself with KMime (and maybe `mimetreeparser`'s core for
+  signed/encrypted parts).
+
+- [ ] API `proto/e39pim_api/v1/mail.proto` (`MailService`,
+      `java_outer_classname = "MailProto"`), reviewed like phase 0:
+      - `ListMailFolders`: tree per account, special-folder role (inbox,
+        sent, drafts, trash, outbox, junk), unread/total counts.
+      - `ListMessages(folder, page token, unread only)`: newest first,
+        envelope only (from, to, subject, date, preview?, flags, has
+        attachments, size), paged (folders can hold 10⁵ messages).
+      - `GetMessage(id)`: headers, the body as plain text (HTML-only mail
+        converted to text; `text_was_html`), attachments (name, type,
+        size; no content in phase 7), `List-Unsubscribe` maybe. Fetches the
+        body from the server if it isn't cached (UNAVAILABLE offline).
+      - `SetMessageFlags(ids, seen/flagged)`, `MoveMessages(ids, folder)`,
+        `TrashMessages(ids)` (the account's trash; `revision` as for
+        events, ABORTED on conflict).
+      - `SendMessage(identity, to/cc, subject, body text, in_reply_to)`:
+        reply/forward fill in `In-Reply-To`/`References`, quote the
+        original; status via the outbox (QUEUED, SENT, FAILED + reason).
+      - `WatchMail`: folders changed (counts), new messages (for
+        notifications: from, subject, folder; only inbox-like folders, not
+        during the first sync of an account).
+      - `SearchMessages(query)`: decide below.
+- [ ] Image: keep `imapresource.desktop`, `maildispatcheragent.desktop`
+      (+ `maildirresource`/`mboxresource` for tests only?); still no
+      `newmailnotifieragent` (the bridge notifies) and no indexing agent.
+- [ ] Bridge: `MailStore` (folders, envelopes cache like `CalendarCache`,
+      Monitor on mail collections with envelope-only fetch scope),
+      `MailService`, `src/mailtext.cpp` (KMime → text: pick text/plain,
+      else HTML → text via `QTextDocument`, strip quoted reply tails for
+      the preview, decode charsets; unit-tested on `testdata/mail/*.eml`).
+- [ ] Cache policy for the SD card: IMAP collections keep envelopes, bodies
+      only for opened messages and expire (`Akonadi::CachePolicy`: local
+      parts `ENVELOPE`, cache timeout, `DisconnectedModeEnabled=false`).
+      Measure database size with a 10 000-message inbox.
+- [ ] Search: Akonadi's search needs the indexing agent (Xapian, heavy).
+      Options: server-side IMAP SEARCH through the resource
+      (`Akonadi::SearchCreateJob` with remote search), or a simple
+      subject/from match over cached envelopes in the bridge. Decide after
+      measuring.
+- [ ] Test data `testdata/mail/`: a maildir with plain, HTML-only,
+      multipart/alternative, attachments, non-UTF-8 charsets, a thread.
+- [ ] Tests (`mail_test`, akonaditest): folders and counts, paging, flags,
+      move/trash, `GetMessage` text extraction, `WatchMail`, sending
+      through a local SMTP server in the test image (e.g. Python
+      `aiosmtpd`) with the outbox → sent move; IMAP against a local
+      Dovecot in the test image.
+- [ ] Memory: IMAP resource + mail dispatcher per account on the Pi.
+
+## Phase 8: mail accounts in the bridge
+
+Setting up mail accounts without KMail's account wizard, like phase 5 did
+for calendars.
+
+What's needed (kdepim-runtime/kmailtransport 26.04 sources):
+- IMAP: an `akonadi_imap_resource` instance, settings over D-Bus
+  (`/Settings`: `ImapServer`, `ImapPort`, `UserName`, `Safety` (SSL,
+  STARTTLS, NONE), `Authentication`, `IntervalCheckEnabled`/`Time`,
+  `SubscriptionEnabled`, `DisconnectedModeEnabled`, `AccountIdentity`,
+  `TrashCollection`). The password has a D-Bus setter (`setPassword`,
+  stored in QtKeychain service `imap`, key = resource ID), simpler than
+  DAV.
+- SMTP: a `MailTransport::Transport` (library API: `TransportManager`,
+  config file `mailtransports` in `XDG_CONFIG_HOME`, password through
+  QtKeychain). The mail dispatcher agent reads the same config.
+- Identity (name, address, signature, which transport, sent/drafts
+  folders): `KIdentityManagementCore::IdentityManager` (config file
+  `emailidentities`).
+- Gmail: the IMAP resource logs in with XOAUTH2 through libkgapi's
+  `AccountManager` (same Google client as the calendar), which stores
+  tokens with the **KWallet API** (folder `LibKGAPI`), not QtKeychain.
+  Options: (a) KWallet 6.26's `ksecretd`/`kwalletd6` on top of the Secret
+  Service (our gnome-keyring), so `AccountManager` works unchanged;
+  (b) Gmail app passwords over plain IMAP/SMTP (no OAuth; needs 2-step
+  verification on the Google account); (c) the bridge does the OAuth (as
+  for the calendar, with `mailScopeUrl`) and writes the KWallet folder
+  itself. Try (a) first, keep (b) as the fallback.
+- Outlook.com: the IMAP resource's `OutlookPasswordRequester`
+  (`MailTransport::OutlookOAuthTokenRequester`); same browser flow
+  (pages arrive through `container/xdg-open`). Later.
+
+- [ ] API in `account.proto`: `AddMailAccount(email, password, name;
+      optional server settings)`, `AddGoogleMailAccount` (or a `mail` flag
+      on `AddGoogleAccount`), mail fields on `Account` (address, identity),
+      `ACCOUNT_TYPE_IMAP`.
+- [ ] Autoconfiguration so the knob form is just e-mail + password: the
+      Thunderbird ISPDB (`autoconfig.thunderbird.net/v1.1/<domain>`), the
+      domain's `autoconfig.<domain>` / `.well-known/autoconfig`, then DNS
+      SRV (`_imaps._tcp`, `_submission._tcp`, RFC 6186), then guesses
+      (`imap.<domain>`, `smtp.<domain>`). Like KMail's account wizard.
+      `DiscoverMailSettings(email)` RPC so the HMI can show what it found.
+- [ ] Check the login (IMAP LOGIN/AUTHENTICATE with `kimap`, SMTP AUTH)
+      before creating anything: UNAUTHENTICATED / UNAVAILABLE as for
+      CalDAV.
+- [ ] Create resource + transport + identity together, remove them
+      together (`RemoveAccount`), including keychain entries.
+- [ ] Gmail decision (a/b/c above), then `AddGoogleAccount` can also set
+      up mail for the same Google account (one login, both scopes).
+- [ ] Tests: Dovecot + an SMTP server in the test image; wrong password,
+      autoconfig from a local ISPDB file, Gmail without Google (as phase 5).
+
+## Phase 9: e39.pim.email repositories (HMI)
+
+Kotlin side, like phase 3's calendar repositories, in
+`gui/apps/pim/email/repo/` (package `ca.stefanm.ibus.gui.pim.email`).
+
+- [ ] `makePimProtos.sh` picks up `mail.proto` (it copies all of
+      `proto/e39pim_api/v1`).
+- [ ] `MailGrpcClient` (transport, `pimCall`), `RemoteMailRepository`:
+      folders (flow, live counts), message pages (flow per folder,
+      reloads on `WatchMail`), `getMessage`, flags/move/trash, send;
+      `Result`s with `PimBackendException`.
+- [ ] `MailNotifier`: new mail → `NotificationHub` (from, subject), muted
+      for folders/accounts the user turns off; unread count for the main
+      menu.
+- [ ] Domain models (`MailFolder`, `MailSummary`, `MailMessage`,
+      `Attachment`) and a fake repository for screen development without
+      the bridge.
+- [ ] Mail debug window (like `CalendarDebugWindow`): folders, counts, a
+      message's text, send a test mail.
+- [ ] Quick replies: canned texts ("Driving, will reply later", ...)
+      stored in the HMI config, since typing with the knob is slow.
+
+## Phase 10: contacts (bridge + e39.pim.contacts repositories)
+
+Contacts come from the accounts we already have: the DAV resource also
+does CardDAV, and the Google resource already syncs contacts (the bridge
+asks for the People scope). Akonadi stores them as `KContacts::Addressee`
+items (`text/directory`) and groups as `KContacts::ContactGroup`
+(`akonadi-contacts`). Closes linster/e39-rpi#7 ("Figure out
+People/Contacts app") together with phase 11.
+
+- [ ] API `contacts.proto` (`ContactService`): `ListAddressBooks`,
+      `ListContacts` (sorted, paged; name, photo thumbnail?, phones,
+      e-mails, addresses), `GetContact`, `FindByPhoneNumber(number)` (for
+      caller names from the Bluetooth phone; normalise numbers, E.164),
+      `SearchContacts(text)`, `WatchContacts`; later Create/Update/Delete.
+- [ ] CardDAV: `AddCalDavAccount` also adds the server's address books
+      (`$default$|CardDav|<url>` in `remoteUrls`), behind a `contacts` flag
+      (rename to `AddDavAccount`?). Existing accounts: an
+      `EnableContacts(account)` call.
+- [ ] Image: `vcardresource` for tests; maybe `contactsresource` (local
+      address book) if the HMI should store contacts without an account.
+- [ ] Bridge: `ContactStore` (cache, Monitor), phone-number index for fast
+      `FindByPhoneNumber`, photos scaled down in the bridge.
+- [ ] Tests: vCard test data (`testdata/contacts.vcf`), Radicale as CardDAV
+      server, number matching (+1 306 ..., 306-..., local numbers).
+- [ ] HMI repositories in `gui/apps/pim/contacts/repo/`
+      (`ContactsGrpcClient`, `RemoteContactsRepository`, a
+      `CallerIdLookup` the telephone/Bluetooth code can use).
+
+## Phase 11: e39-rpi UI for mail and contacts
+
+Screens for phases 7–10, with the existing widgets (SmoothScroll lists,
+side panes, knob keyboard), each `@AutoDiscover` and in `Navigator.kt`.
+
+- [ ] Email app: folder list (unread counts) → message list (SmoothScroll,
+      unread bold, from/subject/time) → reader (scroll with the knob;
+      header, text, attachment names) → side pane: reply (quick replies
+      or keyboard), forward, mark unread, flag, move, delete.
+- [ ] Compose screen: to (contact picker from phase 10, or keyboard),
+      subject, text, send; sent/failed notification.
+- [ ] New-mail notifications and an unread badge on the main menu entry.
+- [ ] Account setup: "Add Email Account" next to the calendar accounts
+      (Calendar → Setup → Accounts becomes a PIM accounts screen shared by
+      the apps?): e-mail + password, autoconfig result, manual server
+      settings as a fallback; Gmail per the phase 8 decision.
+- [ ] Contacts app: A–Z list (jump by letter with the knob), details
+      (phones, e-mails, addresses), actions: call through the paired phone
+      (if the Bluetooth code supports dialing), e-mail (compose), navigate
+      to an address (maps app), show on map.
+- [ ] Caller names: incoming-call UI uses `CallerIdLookup`.
+- [ ] Driving: decide whether reading/composing is limited while the car
+      moves (speed from the I-Bus?).
+- [ ] Reading mail aloud (TTS) — later, if wanted.
+
 ## Later
 
-- [ ] Contacts (`ContactService`, KContacts), e.g. for caller names from
-      the phone.
 - [ ] Reminders/alarms → HMI notifications.
 - [ ] Editing "this and following" occurrences.
 - [ ] Smaller image: build kdepim-runtime in the image with only the DAV,

@@ -6,12 +6,14 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 4 done.** The container runs Akonadi and the bridge; the
+**Status: phase 5 done.** The container runs Akonadi and the bridge; the
 bridge reads and writes calendars, events and to-dos (`CalendarService`,
-`TodoService`) and reports Akonadi's state (`StatusService`). The HMI
+`TodoService`), sets up accounts (CalDAV, Google; `AccountService`,
+`AuthService`) and reports Akonadi's state (`StatusService`). The HMI
 (branch `pim-calendar` of e39-rpi) shows events in its week and month
-views, saves them from its event editor, has a to-do list, and a calendar
-debug window. Next: accounts (phase 5). The work plan is in
+views, saves them from its event editor, has a to-do list, account
+screens, and a calendar debug window. Next: running it on the Pi (phase
+6), then mail and contacts (phases 7–11). The work plan is in
 [`TODO.md`](TODO.md).
 
 ## Architecture
