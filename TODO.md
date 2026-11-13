@@ -265,19 +265,18 @@ Known issues / later:
       Browser" (desktop) / "Cancel Login") and `AddCalDavAccountScreen`
       (keyboard form; wrong password/unreachable server reported). Tried in
       the HMI against Radicale.
+- [x] HMI config flag `hasBrowser` (`CarPlatformConfigSpec`, next to
+      `isPi`, set separately; default false; shown in the Device
+      Configuration debug window). `AccountListScreen`'s login pane: with
+      `hasBrowser` it offers the HMI browser (for now a "No browser yet"
+      notice, TODO at `openLoginPage`), else the desktop's browser where
+      `Desktop.browse` works, else says there's no browser.
 - [ ] HMI browser for Google logins (planned: used only for OAuth logins
-      and Wi-Fi captive portals); until then "Open in Browser" uses the
-      desktop's browser (laptop only). Later; plan:
-      - A config flag `hasBrowser` in `CarPlatformConfigSpec`
-        (`ConfigurationSpec.kt`, next to `isPi`), set separately from
-        `isPi`: a Pi build may ship without the browser, and a laptop may
-        use the HMI browser instead of the desktop's. Show it in the
-        Device Configuration debug window.
-      - `AccountListScreen`'s login pane: with `hasBrowser`, open the
-        `AuthRequest` in the HMI browser (close it when the URL reaches
-        `redirect_prefix` or on `AuthFinished`); without, keep "Open in
-        Browser" (desktop) where `Desktop.browse` works, else say there's
-        no browser.
+      and Wi-Fi captive portals). Later:
+      - Open the `AuthRequest` URL in it from `openLoginPage`; close it
+        when the URL reaches `redirect_prefix` or on `AuthFinished`.
+      - Set `hasBrowser=true` in the Pi's `config.conf` (e39-rpi-yocto,
+        `meta-e39rpi-gui/.../e39-config/config.conf`) once it ships.
       - Check Google accepts logins in it (Google blocks some embedded
         browsers by user agent).
 - [ ] HMI keyboard: the physical Return key doesn't submit (only the
