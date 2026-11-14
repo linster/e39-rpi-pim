@@ -191,8 +191,8 @@ Contacts come later as a new service in `v1` (TODO phase 10).
 ## Mail
 
 `MailService` (`mail.proto`; phase 7) reads and sends mail through
-Akonadi. Mail accounts (IMAP) are set up in phase 8; until then the tests
-use a local maildir account.
+Akonadi. Mail accounts (IMAP + SMTP) are set up through `AccountService`
+(phase 8, "Mail accounts" below).
 
 - **Folders** are Akonadi collections holding `message/rfc822`, below an
   account's top collection. Roles: the inbox is marked by the account
@@ -240,6 +240,61 @@ use a local maildir account.
 - **Search** (`SearchMessages`) matches subject, sender and recipients in
   the cached headers; no full-text search (Akonadi's needs the indexing
   agent, Xapian).
+
+## Mail accounts
+
+`AccountService.AddMailAccount` (phase 8) sets up what KMail's account
+wizard would, without KMail. A mail account is three things, created and
+removed together (`src/mailaccounts.cpp`):
+
+- an **IMAP resource** (`akonadi_imap_resource`; the account, reading):
+  server, port, `Safety` (SSL/STARTTLS/NONE), user, `Authentication`,
+  `IntervalCheckTime`, all folders (`SubscriptionEnabled` off),
+  `DisconnectedModeEnabled` off (headers are synced, bodies downloaded
+  when a message is opened: the SD card), and `AccountIdentity`. Its
+  password: keychain service `imap`, key = resource ID. The resource reads
+  it only when it starts, before the bridge could store it, so the bridge
+  also hands it over (D-Bus `setPassword`) and sets the resource online
+  again (AKONADI_BUGS.md).
+- an **SMTP server** (a `MailTransport::Transport`, file `mailtransports`;
+  the mail dispatcher sends with it). Its password: keychain service
+  `mailtransports`, key = transport ID; written by the bridge (so it knows
+  it worked), `storePassword` on.
+- an **identity** (`KIdentityManagementCore`, file `emailidentities`):
+  sender name and address, and which SMTP server. Sending from an account
+  (phase 7) uses its `AccountIdentity`, so these links are what make
+  replies go out through the right server. The first identity with an
+  address becomes the default (mail sent without an account).
+
+Before creating anything both logins are tried (KIMAP: PLAIN, then the
+LOGIN command; KSMTP: its own choice of PLAIN/LOGIN/CRAM-MD5):
+UNAUTHENTICATED if a server refuses the password, UNAVAILABLE if it can't
+be reached or TLS fails, FAILED_PRECONDITION if it offers no password
+login. The image has the SASL plugins for LOGIN and CRAM-MD5
+(`cyrus-sasl-login`, `-crammd5`; PLAIN comes with `cyrus-sasl`).
+
+**Finding the servers** (`DiscoverMailSettings`, `src/maildiscovery.cpp`),
+so the knob form is just address + password; everything runs at once and
+the most trusted answer wins:
+
+1. the domain's own autoconfig file (`autoconfig.<domain>`, then
+   `<domain>/.well-known/autoconfig/`);
+2. Thunderbird's provider database (ISPDB,
+   `autoconfig.thunderbird.net/v1.1/<domain>`; `E39PIM_ISPDB_URL`
+   overrides it, the tests use a `file://` directory);
+3. the ISPDB entry of the domain's mail server (MX: custom domains hosted
+   at Google, Fastmail, ...);
+4. DNS SRV records (RFC 6186: `_imaps._tcp`, `_submission._tcp`, ...);
+5. guesses (`imap.`/`mail.<domain>` on 993/143, `smtp.`/`mail.` on
+   465/587) that accept a connection.
+
+Autoconfig files list login methods; the first IMAP and SMTP servers that
+take a password are used. **Browser logins (OAuth2)** aren't supported for
+mail yet (TODO phase 8, Gmail: the IMAP resource keeps Gmail tokens in
+KWallet, not in our keychain). When a provider lists OAuth2 (first, or
+only: Fastmail's own file), `app_password_needed` tells the HMI to ask for
+an app password, and `AddMailAccount` tries the password anyway; a server
+that refuses it (Outlook.com) gets FAILED_PRECONDITION.
 
 ## Accounts and OAuth
 
@@ -347,7 +402,7 @@ What phase 5 found out on the way (all in `tests/accounts_test.cpp`):
   offsets): Qt reports no transitions before 1970, and KCalendarCore then
   writes a VTIMEZONE with no STANDARD/DAYLIGHT, which RFC 5545 doesn't
   allow; Radicale refuses such events. The image carries a patched
-  KCalendarCore (see "Patched KCalendarCore"). Google accounts aren't
+  KCalendarCore (see "Patched libraries"). Google accounts aren't
   affected (libkgapi sends JSON).
 
 ### Password store
@@ -374,18 +429,24 @@ QtKeychain, so the bridge writes them there in their format
 - KWallet (installed anyway, a kdepim-runtime dependency) was the
   alternative; it also prompts to create its wallet.
 
-### Patched KCalendarCore
+### Patched libraries (KCalendarCore, KIMAP)
 
-The image replaces Alpine's `libKF6CalendarCore.so` with the same release
-built from KDE's tarball plus `container/patches/kcalendarcore-*.patch`
-(Containerfile stage `kcalendarcore`). Same version, so same ABI; the stage
-stops the build if Alpine's version changes (update
-`KCALENDARCORE_VERSION`/`_SHA256`, check whether the patch is still
-needed). `tests/vtimezone_test.cpp` fails without the patch.
+The image replaces two of Alpine's libraries with the same releases built
+from KDE's tarballs plus `container/patches/<library>-*.patch`
+(Containerfile stages `kcalendarcore` and `kimap`). Same version, so same
+ABI; each stage stops the build if Alpine's version changes (update
+`KCALENDARCORE_VERSION`/`KIMAP_VERSION` and the `_SHA256`, check whether
+the patches are still needed). Details in `AKONADI_BUGS.md`; none are
+reported upstream yet.
 
 - `kcalendarcore-vtimezone-without-transitions.patch`: a VTIMEZONE with one
   STANDARD (the zone's fixed offset, from 1970) when there are no
-  transitions to write. Not reported upstream yet.
+  transitions to write. `tests/vtimezone_test.cpp` fails without it.
+- `kimap-fetch-fixes.patch` (`libKPim6IMAP`, used by the IMAP resource):
+  unsolicited FETCH responses (a server reporting flag changes while the
+  resource fetches) are no longer taken for results, which lost a folder's
+  mail with Dovecot; fetched headers are converted to LF (subjects ended
+  in a CR). `tests/mailaccounts_test.cpp` fails without it.
 
 ## Packaging
 
@@ -609,6 +670,16 @@ user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
   set up; a reply with Bcc; a forward) through an SMTP server the test
   starts (aiosmtpd), the copy in the sent folder, replied/forwarded flags,
   "Local Folders" not an account.
+- `tests/maildiscovery_test.cpp`: autoconfig files (ISPDB format):
+  password vs. OAuth2 servers, placeholders, incomplete files.
+- `tests/mailaccounts_test.cpp` (`akonadi-sqlite-mailaccounts_test`): mail
+  accounts against a Dovecot (IMAP, run by the test as the test user, no
+  TLS) and an SMTP server that wants a login (`tests/smtp_auth_server.py`),
+  with a `file://` ISPDB: discovery, refused logins (IMAP, SMTP),
+  unreachable servers, OAuth2-only, adding (identity, transport,
+  passwords), the first sync (folders with SPECIAL-USE roles, headers,
+  bodies from the server), sending through the account's SMTP login with
+  the copy in its Sent folder on the server, removing everything.
 
 `testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
 Tokyo) have had the same rules for decades, so tzdata updates don't break
@@ -648,6 +719,9 @@ on permanent UTC-6.
 - Mail: `src/mailstore.cpp` (folders, header cache, notices),
   `src/mailservice.cpp` (MailService, sending, the mail filter agent
   stand-in), `src/mailtext.cpp` (MIME → text).
+- Mail accounts: `src/mailaccounts.cpp` (IMAP/SMTP login checks, SMTP
+  transport and identity, the IMAP resource's settings and password),
+  `src/maildiscovery.cpp` (finding the servers).
 - Accounts: `src/accountservice.cpp` (AccountService),
   `src/authservice.cpp` (AuthService: pages to show, the QDesktopServices
   URL handler and `OpenUrl` on D-Bus), `src/googlelogin.cpp` (libkgapi's

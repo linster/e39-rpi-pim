@@ -25,6 +25,8 @@ add_library(e39pim_core STATIC
     googlelogin.cpp
     grpcserver.cpp
     incidenceedit.cpp
+    mailaccounts.cpp
+    maildiscovery.cpp
     mailservice.cpp
     mailstore.cpp
     mailtext.cpp
@@ -58,6 +60,9 @@ target_link_libraries(e39pim_core PUBLIC
     KPim6::AkonadiMime
     KPim6::MailTransport
     KPim6::IdentityManagementCore
+    KPim6::IMAP
+    KPim6::SMTP
+    KF6::ConfigCore
 )
 
 add_executable(e39pim-bridge main.cpp)

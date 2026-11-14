@@ -21,6 +21,11 @@ ecm_add_test(mailtext_test.cpp
 )
 target_compile_definitions(mailtext_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
 
+ecm_add_test(maildiscovery_test.cpp
+    TEST_NAME maildiscovery_test
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+
 # Checks the patched KCalendarCore (container/patches) is the one in use.
 ecm_add_test(vtimezone_test.cpp
     TEST_NAME vtimezone_test
@@ -64,3 +69,11 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
 )
 target_compile_definitions(mail_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
+# Needs dovecot and aiosmtpd (test image), and the password store.
+add_akonadi_isolated_test(
+    SOURCE mailaccounts_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
+)
+target_compile_definitions(mailaccounts_test PRIVATE E39PIM_TESTDATA="${TESTDATA}" E39PIM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

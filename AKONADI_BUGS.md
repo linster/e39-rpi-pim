@@ -43,6 +43,21 @@ change may break it.
 - **Upstream:** not reported. Possibly intended (moves/statistics are
   collection-scoped), but the docs don't say so.
 
+### The Monitor doesn't report new collections when watching by mime type
+
+- **What:** an `Akonadi::Monitor` watching `message/rfc822` by mime type
+  (plus the existing folders by collection) got no `collectionAdded` for
+  the folders a new IMAP account created on its first sync.
+- **Seen:** `tests/mailaccounts_test.cpp`: the IMAP resource synced INBOX,
+  Sent, Drafts, Trash and the inbox's mail (its debug log), but the
+  bridge's folder list, loaded once before that, stayed without them.
+  Phase 7's maildir test didn't notice: its account had synced before the
+  first folder load.
+- **Bridge:** `MailStore` also watches every mail-capable resource
+  (`setResourceMonitored`; existing ones and `AgentManager::instanceAdded`).
+- **Upstream:** not reported; check whether it's intended (the server's
+  subscriber filter for collection notifications).
+
 ### Monitored by type and by collection: notifications come twice
 
 - **What:** with both kinds of monitoring (above), the same item-added
@@ -129,6 +144,26 @@ change may break it.
 - **Upstream:** not reported. The dispatcher could skip filtering when the
   agent isn't installed.
 
+### IMAP resource: a password stored after it started is never read
+
+- **What:** the IMAP resource reads its password from the keychain
+  (service `imap`, key = resource ID) once, when its process starts
+  (`Settings::requestPassword()`), and keeps it; `reconfigure()` doesn't
+  read it again. A new instance starts before anyone could have stored its
+  password, so it logs in with none: "Empty password" (`instanceError`),
+  and it never syncs.
+- **Seen:** `tests/mailaccounts_test.cpp`: the account was created, the
+  inbox stayed empty.
+- **Bridge:** after configuring the resource, hands it the password over
+  D-Bus (`/Settings`, interface `org.kde.Akonadi.Imap.Wallet`,
+  `setPassword`; not on the generated settings interface the other setters
+  are on), reconfigures it and sets it online again
+  (`handOverImapPassword()`), besides writing it to the keychain itself:
+  the login without a password has usually failed by then, and a failed
+  login takes the resource offline until something sets it online.
+- **Upstream:** not reported. The DAV resource reads the keychain at each
+  sync, so it doesn't have this.
+
 ### IMAP resource marks only the inbox
 
 - **What:** the IMAP resource sets `SpecialCollectionAttribute` only on
@@ -167,6 +202,39 @@ change may break it.
   (`container/patches/kcalendarcore-vtimezone-without-transitions.patch`,
   `tests/vtimezone_test.cpp`).
 - **Upstream:** not reported yet (TODO); the patch is ready to send.
+
+### KIMAP: unsolicited FETCH responses are taken for fetch results
+
+- **What:** `KIMAP::FetchJob::handleResponse()` treats every
+  `* n FETCH (...)` that arrives while its command runs as a result for
+  message n, also unsolicited ones without a UID (RFC 3501 7.4.2: the
+  server reporting a flag change). It replaces the message's real result
+  (`pendingMsgs[id] = msg`) with an empty message whose UID is -1. The IMAP
+  resource stores those items with remote ID "-1", and Akonadi's item sync
+  merges them into one: the folder's mail is gone but for one empty item.
+- **Seen:** `tests/mailaccounts_test.cpp` against Dovecot 2.4: its
+  attachment detection sets `$HasAttachment`/`$HasNoAttachment` on each
+  message while the resource fetches the headers, and tells the fetching
+  session (`* 1 FETCH (MODSEQ (4) FLAGS (...))`). 6 messages in the inbox,
+  1 empty item in Akonadi. Found with KIMAP's protocol log
+  (`KIMAP_LOGFILE=<prefix>`). Any server that changes flags during a fetch
+  (another client marking mail read, server-side filters) can do this.
+- **Bridge / image:** patched KIMAP in the image
+  (`container/patches/kimap-fetch-fixes.patch`): every FETCH KIMAP
+  sends asks for the UID, so a response without one is skipped.
+- **Upstream:** not reported yet (TODO); the patch is ready to send.
+
+### KIMAP: fetched headers keep a CR at the end of their values
+
+- **What:** `FetchJob` hands `BODY[HEADER]` (and `BODY[n.MIME]`) to KMime
+  as the server sent it, with CRLF line ends (for `BODY[]` it converts to
+  LF first). KMime then leaves the CR at the end of unstructured header
+  values: subjects end in "\r" (encoded ones don't).
+- **Seen:** `tests/mailaccounts_test.cpp`, IMAP headers synced from
+  Dovecot: "Road trip plans\r".
+- **Bridge / image:** the same KIMAP patch converts headers to LF; the
+  bridge also trims subjects.
+- **Upstream:** not reported yet (TODO).
 
 ### Qt: no time zone transitions before 1970
 

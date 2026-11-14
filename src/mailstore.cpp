@@ -3,7 +3,9 @@
 #include "akonadiutil.h"
 #include "mailtext.h"
 
+#include <Akonadi/AgentInstance>
 #include <Akonadi/AgentManager>
+#include <Akonadi/AgentType>
 #include <Akonadi/CollectionFetchJob>
 #include <Akonadi/CollectionFetchScope>
 #include <Akonadi/EntityDisplayAttribute>
@@ -108,7 +110,9 @@ MailStore::MailStore(QObject *parent)
     m_statisticsRefresh.setInterval(StatisticsRefreshMs);
     connect(&m_statisticsRefresh, &QTimer::timeout, this, &MailStore::refreshStatistics);
     connect(this, &MailStore::messagesChanged, this, [this](qint64 folderId) {
-        if (!m_refreshingStatistics.contains(folderId) && m_folderIndex.contains(folderId)) {
+        // Not for the counts' own update (onStatistics); everything else,
+        // also while a refresh is running (it may have read too early).
+        if (!m_applyingStatistics && m_folderIndex.contains(folderId)) {
             m_statisticsDue.insert(folderId);
             if (!m_statisticsRefresh.isActive()) {
                 m_statisticsRefresh.start();
@@ -119,6 +123,16 @@ MailStore::MailStore(QObject *parent)
     auto foldersChanged = [this] {
         reloadFoldersSoon();
     };
+    // Watching by mime type, the monitor isn't told about new folders (a
+    // new account's first sync): watch mail accounts by resource too.
+    auto *agents = Akonadi::AgentManager::self();
+    const auto instances = agents->instances();
+    for (const auto &instance : instances) {
+        watchIfMailAccount(instance);
+    }
+    connect(agents, &Akonadi::AgentManager::instanceAdded, this, [this](const Akonadi::AgentInstance &instance) {
+        watchIfMailAccount(instance);
+    });
     connect(m_monitor, &Akonadi::Monitor::collectionAdded, this, foldersChanged);
     connect(m_monitor, qOverload<const Akonadi::Collection &>(&Akonadi::Monitor::collectionChanged), this, foldersChanged);
     connect(m_monitor, &Akonadi::Monitor::collectionMoved, this, foldersChanged);
@@ -199,6 +213,16 @@ void MailStore::loadFolders(std::function<void(grpc::Status)> done)
     m_foldersWaiting.push_back(std::move(done));
     if (!m_foldersLoading) {
         startFolderLoad();
+    }
+}
+
+void MailStore::watchIfMailAccount(const Akonadi::AgentInstance &instance)
+{
+    if (instance.type().mimeTypes().contains(QLatin1StringView(MailMimeType))
+        && instance.type().capabilities().contains(QLatin1StringView("Resource"))) {
+        qCDebug(lcMail) << "Watching mail account" << instance.identifier();
+        m_monitor->setResourceMonitored(instance.identifier().toLatin1());
+        reloadFoldersSoon();
     }
 }
 
@@ -374,13 +398,11 @@ void MailStore::refreshStatistics()
 {
     const auto due = std::exchange(m_statisticsDue, {});
     for (const qint64 folderId : due) {
-        m_refreshingStatistics.insert(folderId);
         auto *job = new Akonadi::CollectionStatisticsJob(Akonadi::Collection(folderId), this);
         connect(job, &KJob::result, this, [this, job, folderId] {
             if (!job->error()) {
                 onStatistics(folderId, job->statistics());
             }
-            m_refreshingStatistics.remove(folderId);
         });
     }
 }
@@ -394,7 +416,9 @@ void MailStore::onStatistics(Akonadi::Collection::Id id, const Akonadi::Collecti
     auto &proto = m_folders[*it].proto;
     proto.set_unread_count(std::max<qint64>(0, statistics.unreadCount()));
     proto.set_total_count(std::max<qint64>(0, statistics.count()));
+    m_applyingStatistics = true;
     Q_EMIT messagesChanged(id);
+    m_applyingStatistics = false;
 }
 
 // --- Messages ----------------------------------------------------------------
@@ -417,7 +441,8 @@ v1::MessageSummary MailStore::summaryOf(const Akonadi::Item &item, qint64 folder
         const MessagePtr message = item.payload<MessagePtr>();
         const KMime::Message &m = *message;
         if (const auto *subject = m.subject()) {
-            summary.set_subject(subject->asUnicodeString().toStdString());
+            // Trimmed: some header sources leave a CR at the end.
+            summary.set_subject(subject->asUnicodeString().trimmed().toStdString());
         }
         *summary.mutable_from() = mailtext::firstAddress(m.from());
         mailtext::addAddresses(m.to(), summary.mutable_to());

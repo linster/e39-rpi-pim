@@ -1,6 +1,7 @@
 #include "accountservice.h"
 
 #include "akonadiutil.h"
+#include "mailaccounts.h"
 #include "resources.h"
 #include "secrets.h"
 
@@ -46,6 +47,9 @@ v1::AccountType typeOf(const QString &agentType)
     if (agentType == QLatin1StringView("akonadi_ical_resource")) {
         return v1::ACCOUNT_TYPE_ICAL_FILE;
     }
+    if (agentType == QLatin1StringView(mailaccounts::ImapAgentType)) {
+        return v1::ACCOUNT_TYPE_IMAP;
+    }
     return v1::ACCOUNT_TYPE_OTHER;
 }
 
@@ -89,6 +93,7 @@ AccountService::AccountService(GoogleLogins &googleLogins, QObject *parent)
     : QObject(parent)
     , m_googleLogins(googleLogins)
     , m_network(new QNetworkAccessManager(this))
+    , m_mailDiscovery(new MailDiscovery(this))
 {
     m_network->setTransferTimeout(LoginCheckTimeoutMs);
     m_coalesce.setSingleShot(true);
@@ -165,6 +170,14 @@ v1::Account AccountService::toProto(const Akonadi::AgentInstance &instance) cons
     }
     account.set_status_message(message.toStdString());
     account.set_last_error(m_lastErrors.value(id).toStdString());
+
+    if (account.type() == v1::ACCOUNT_TYPE_IMAP) {
+        if (const auto identity = mailaccounts::resourceIdentity(id)) {
+            const auto [email, name] = mailaccounts::identityAddress(*identity);
+            account.set_email_address(email.toStdString());
+            account.set_sender_name(name.toStdString());
+        }
+    }
 
     // The Google resource reports a missing, unreadable or logged-out
     // account as Broken (or NotConfigured), never other failures
@@ -361,6 +374,153 @@ void AccountService::checkCalDavLogin(const QUrl &url, const QString &username, 
     });
 }
 
+grpc::ServerUnaryReactor *AccountService::DiscoverMailSettings(grpc::CallbackServerContext *context,
+                                                               const v1::DiscoverMailSettingsRequest *request,
+                                                               v1::DiscoverMailSettingsResponse *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        m_mailDiscovery->discover(QString::fromStdString(request->email()), [response, call](grpc::Status status, const v1::DiscoverMailSettingsResponse &found) {
+            if (status.ok()) {
+                *response = found;
+            }
+            call.finish(status);
+        });
+    });
+}
+
+grpc::ServerUnaryReactor *AccountService::AddMailAccount(grpc::CallbackServerContext *context,
+                                                         const v1::AddMailAccountRequest *request,
+                                                         v1::Account *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        addMailAccount(request, response, call);
+    });
+}
+
+void AccountService::addMailAccount(const v1::AddMailAccountRequest *request, v1::Account *response, UnaryCall call)
+{
+    if (auto status = akonadiAvailable(); !status.ok()) {
+        call.finish(status);
+        return;
+    }
+    const QString email = QString::fromStdString(request->email()).trimmed();
+    if (maildiscovery::domainOf(email).isEmpty()) {
+        call.finish(invalidArgument(QStringLiteral("Not an e-mail address: %1").arg(email)));
+        return;
+    }
+    if (request->password().empty()) {
+        call.finish(invalidArgument(QStringLiteral("A password is needed")));
+        return;
+    }
+    if (request->check_interval_minutes() < 0) {
+        call.finish(invalidArgument(QStringLiteral("The check interval can't be negative")));
+        return;
+    }
+    if (request->has_settings()) {
+        for (const auto *server : {&request->settings().imap(), &request->settings().smtp()}) {
+            if (server->host().empty() || server->port() <= 0 || server->port() > 65535) {
+                call.finish(invalidArgument(QStringLiteral("A server needs a host and a port")));
+                return;
+            }
+        }
+        createMailAccount(request, request->settings(), response, call);
+        return;
+    }
+    m_mailDiscovery->discover(email, [this, request, response, call](grpc::Status status, const v1::DiscoverMailSettingsResponse &found) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        createMailAccount(request, found.settings(), response, call);
+    });
+}
+
+void AccountService::createMailAccount(const v1::AddMailAccountRequest *request, v1::MailSettings settings, v1::Account *response, UnaryCall call)
+{
+    const QString email = QString::fromStdString(request->email()).trimmed();
+    const QString password = QString::fromStdString(request->password());
+    // Servers said to want OAuth2: a password is tried anyway (providers
+    // that list only OAuth2 may take app passwords, e.g. Fastmail); if it's
+    // refused, that's FAILED_PRECONDITION (browser login not supported).
+    bool oauthOnly = false;
+    for (auto *server : {settings.mutable_imap(), settings.mutable_smtp()}) {
+        if (server->username().empty()) {
+            server->set_username(email.toStdString());
+        }
+        if (server->security() == v1::MAIL_SECURITY_UNSPECIFIED) {
+            server->set_security(v1::MAIL_SECURITY_TLS);
+        }
+        if (server->auth() == v1::MAIL_AUTH_METHOD_OAUTH2) {
+            oauthOnly = true;
+            server->set_auth(v1::MAIL_AUTH_METHOD_PASSWORD);
+        }
+    }
+    auto loginRefused = [oauthOnly](grpc::Status status) {
+        if (oauthOnly && status.error_code() == grpc::StatusCode::UNAUTHENTICATED) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                status.error_message()
+                                    + "; the server wants a browser login, which mail accounts don't support yet (an app password may work)");
+        }
+        return status;
+    };
+    QString name = QString::fromStdString(request->name()).trimmed();
+    if (name.isEmpty()) {
+        name = email;
+    }
+    const QString senderName = QString::fromStdString(request->sender_name()).trimmed();
+    const int checkMinutes = request->check_interval_minutes() > 0 ? request->check_interval_minutes() : DefaultRefreshMinutes;
+
+    mailaccounts::checkImapLogin(settings.imap(), password, [=, this](grpc::Status status, mailaccounts::AuthType imapAuth) {
+        if (!status.ok()) {
+            call.finish(loginRefused(status));
+            return;
+        }
+        mailaccounts::checkSmtpLogin(settings.smtp(), password, [=, this](grpc::Status status, mailaccounts::AuthType smtpAuth) {
+            if (!status.ok()) {
+                call.finish(loginRefused(status));
+                return;
+            }
+            mailaccounts::createTransportAndIdentity(email, senderName, name, settings.smtp(), smtpAuth, password, [=, this](grpc::Status status, mailaccounts::Parts parts) {
+                if (!status.ok()) {
+                    call.finish(status);
+                    return;
+                }
+                // The password first: the resource reads it when it
+                // reloads the settings.
+                auto storePassword = [password](const Akonadi::AgentInstance &instance, std::function<void(grpc::Status)> done) {
+                    secrets::writeText(mailaccounts::ImapSecretService, instance.identifier(), password, std::move(done));
+                };
+                createResource(
+                    QLatin1StringView(mailaccounts::ImapAgentType),
+                    name,
+                    mailaccounts::imapSettings(settings.imap(), imapAuth, checkMinutes, parts.identity),
+                    [=, this](grpc::Status status, Akonadi::AgentInstance instance) {
+                        if (status.ok()) {
+                            status = mailaccounts::handOverImapPassword(instance, password);
+                            if (!status.ok()) {
+                                Akonadi::AgentManager::self()->removeInstance(instance);
+                            }
+                        }
+                        if (!status.ok()) {
+                            mailaccounts::removeIdentityAndTransport(parts.identity);
+                            call.finish(status);
+                            return;
+                        }
+                        qCInfo(lcAccounts) << "Added mail account" << instance.identifier() << email << "at"
+                                           << settings.imap().host().c_str() << settings.smtp().host().c_str();
+                        instance.synchronize();
+                        *response = newAccount(instance, name);
+                        response->set_state(v1::ACCOUNT_STATE_SYNCING);
+                        response->set_email_address(email.toStdString());
+                        response->set_sender_name(senderName.toStdString());
+                        call.finish();
+                    },
+                    storePassword);
+            });
+        });
+    });
+}
+
 grpc::ServerUnaryReactor *AccountService::AddGoogleAccount(grpc::CallbackServerContext *context,
                                                            const v1::AddGoogleAccountRequest *request,
                                                            v1::StartLoginResponse *response)
@@ -472,6 +632,14 @@ void AccountService::removeAccount(const Akonadi::AgentInstance &instance, Unary
         m_googleLogins.cancelLogin(id, QStringLiteral("The account was removed"));
         service = secrets::GoogleService;
         key = resourceSetting(instance, QStringLiteral("account")).toString();
+    } else if (instance.type().identifier() == QLatin1StringView(mailaccounts::ImapAgentType)) {
+        service = mailaccounts::ImapSecretService;
+        key = id;
+        // Its SMTP server and identity go with it (read before the
+        // resource's settings file is gone).
+        if (const auto identity = mailaccounts::resourceIdentity(id)) {
+            mailaccounts::removeIdentityAndTransport(*identity);
+        }
     }
     qCInfo(lcAccounts) << "Removing" << id << instance.name();
 

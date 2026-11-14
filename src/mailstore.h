@@ -132,6 +132,8 @@ private:
     void startMessageLoad(qint64 folderId);
     void finishMessageLoad(qint64 folderId, const grpc::Status &status);
     void reloadFoldersSoon();
+    // Monitors a mail account (IMAP, maildir) by resource; reloads folders.
+    void watchIfMailAccount(const Akonadi::AgentInstance &instance);
 
     void onItemAdded(const Akonadi::Item &item, const Akonadi::Collection &collection);
     void onItemChanged(const Akonadi::Item &item);
@@ -153,8 +155,9 @@ private:
     QTimer m_folderReload;
     QTimer m_statisticsRefresh;
     QSet<qint64> m_statisticsDue;
-    // A refresh emits messagesChanged itself: don't refresh again for that.
-    QSet<qint64> m_refreshingStatistics;
+    // Set while onStatistics() emits messagesChanged: that's no reason to
+    // refresh again.
+    bool m_applyingStatistics = false;
     bool m_foldersLoaded = false;
     bool m_foldersLoading = false;
     std::vector<std::function<void(grpc::Status)>> m_foldersWaiting;
