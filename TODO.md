@@ -399,25 +399,35 @@ What's needed (kdepim-runtime/kmailtransport 26.04 sources):
 
 ## Phase 9: e39.pim.email repositories (HMI)
 
-Kotlin side, like phase 3's calendar repositories, in
-`gui/apps/pim/email/repo/` (package `ca.stefanm.ibus.gui.pim.email`).
+Done 2026-11-13 on e39-rpi branch `pim-email`, in
+`gui/apps/pim/email/` (package `ca.stefanm.ibus.gui.pim.email`).
 
-- [ ] `makePimProtos.sh` picks up `mail.proto` (it copies all of
-      `proto/e39pim_api/v1`).
-- [ ] `MailGrpcClient` (transport, `pimCall`), `RemoteMailRepository`:
-      folders (flow, live counts), message pages (flow per folder,
-      reloads on `WatchMail`), `getMessage`, flags/move/trash, send;
-      `Result`s with `PimBackendException`.
-- [ ] `MailNotifier`: new mail → `NotificationHub` (from, subject), muted
-      for folders/accounts the user turns off; unread count for the main
-      menu.
-- [ ] Domain models (`MailFolder`, `MailSummary`, `MailMessage`,
-      `Attachment`) and a fake repository for screen development without
-      the bridge.
-- [ ] Mail debug window (like `CalendarDebugWindow`): folders, counts, a
-      message's text, send a test mail.
-- [ ] Quick replies: canned texts ("Driving, will reply later", ...)
-      stored in the HMI config, since typing with the knob is slow.
+- [x] `makePimProtos.sh` picks up `mail.proto`.
+- [x] `MailGrpcClient` (transport, `pimCall`), `MailChangeStream` (shared
+      `WatchMail`), `MailMapper`, domain models (`MailModels.kt`).
+- [x] `MailRepository` interface; `RemoteMailRepository`: folders (live
+      counts), message lists per folder (re-queried with a bigger limit to
+      show more, up to 500, instead of page tokens), unread inbox count,
+      `getMessage`/`getMessageHtml`, flags, move, trash, send, search,
+      `events`; `Result`s with `PimBackendException`.
+- [x] `FakeMailRepository` (sample data, two accounts); `MailModule`
+      picks fake or remote from `E39Config.PimConfig.Mail.useFakeData`
+      (at startup).
+- [x] `MailNotifierService`: new mail / sent / not sent →
+      `NotificationHub`, muted per account/folder. Platform service group
+      **"Pim"**: configs whose `ServiceGroupsOnStartup` isn't empty must
+      list it (the Yocto layer's HMI config for QEMU and the Pi: TODO).
+- [x] `MailSettingsRepository`: quick replies, notification settings
+      (HMI config).
+- [x] `MailDebugWindow` (debug launchpad, loading window menu).
+- [x] Tests: `FakeMailRepositoryTest`; `MailBridgeLiveTest` (generated
+      client + mapper against the dev bridge; skipped without one).
+- [ ] Bridge: nothing asks a resource to sync a folder when it's listed
+      (the dev bridge's maildir folder stayed empty until a D-Bus
+      `synchronize`). IMAP's interval check covers inboxes; decide with
+      phase 8 whether `ListMessages`/opening the app should sync
+      (`AgentManager::synchronizeCollection`).
+- [ ] Unread count on the main menu: with the mail screens (phase 11).
 
 ## Phase 10: contacts (bridge + e39.pim.contacts repositories)
 
