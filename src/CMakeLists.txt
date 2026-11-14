@@ -22,6 +22,9 @@ add_library(e39pim_core STATIC
     calendarcache.cpp
     calendarservice.cpp
     calendarstore.cpp
+    contacts.cpp
+    contactservice.cpp
+    contactstore.cpp
     googlelogin.cpp
     grpcserver.cpp
     incidenceedit.cpp
@@ -31,6 +34,7 @@ add_library(e39pim_core STATIC
     mailstore.cpp
     mailtext.cpp
     occurrences.cpp
+    phonenumbers.cpp
     resources.cpp
     secrets.cpp
     statusservice.cpp
@@ -63,6 +67,9 @@ target_link_libraries(e39pim_core PUBLIC
     KPim6::IMAP
     KPim6::SMTP
     KF6::ConfigCore
+    KF6::Contacts
+    KPim6::AkonadiContactCore
+    libphonenumber::phonenumber-shared
 )
 
 add_executable(e39pim-bridge main.cpp)

@@ -1,0 +1,361 @@
+#include "contactstore.h"
+
+#include "akonadiutil.h"
+#include "contacts.h"
+
+#include <Akonadi/AgentManager>
+#include <Akonadi/AgentType>
+#include <Akonadi/CollectionFetchJob>
+#include <Akonadi/CollectionFetchScope>
+#include <Akonadi/ItemFetchJob>
+#include <Akonadi/ItemFetchScope>
+#include <Akonadi/Monitor>
+
+#include <KContacts/Addressee>
+
+#include <QLoggingCategory>
+
+#include <algorithm>
+#include <memory>
+
+Q_LOGGING_CATEGORY(lcContacts, "e39pim.contacts")
+
+namespace e39pim {
+
+namespace {
+
+// Changes come in bursts (an account's first sync).
+constexpr int ReloadMs = 500;
+
+QString contactMimeType()
+{
+    return KContacts::Addressee::mimeType();
+}
+
+} // namespace
+
+ContactStore::ContactStore(QObject *parent)
+    : QObject(parent)
+    , m_monitor(new Akonadi::Monitor(this))
+{
+    m_reload.setSingleShot(true);
+    m_reload.setInterval(ReloadMs);
+    connect(&m_reload, &QTimer::timeout, this, &ContactStore::startLoad);
+
+    m_monitor->setObjectName(QStringLiteral("e39pim-contacts-monitor"));
+    m_monitor->setMimeTypeMonitored(contactMimeType());
+    m_monitor->fetchCollection(true);
+    m_monitor->itemFetchScope().fetchFullPayload();
+    m_monitor->itemFetchScope().setAncestorRetrieval(Akonadi::ItemFetchScope::Parent);
+
+    connect(m_monitor, &Akonadi::Monitor::itemAdded, this, [this](const Akonadi::Item &item, const Akonadi::Collection &collection) {
+        if (item.mimeType() == contactMimeType() && m_addressBookIndex.contains(collection.id())) {
+            store(item, collection.id());
+            updateCounts();
+            Q_EMIT contactsChanged(collection.id());
+        }
+    });
+    connect(m_monitor, &Akonadi::Monitor::itemChanged, this, [this](const Akonadi::Item &item) {
+        const qint64 book = item.parentCollection().id();
+        if (item.mimeType() == contactMimeType() && m_addressBookIndex.contains(book)) {
+            store(item, book);
+            Q_EMIT contactsChanged(book);
+        }
+    });
+    connect(m_monitor, &Akonadi::Monitor::itemsRemoved, this, [this](const Akonadi::Item::List &items) {
+        QSet<qint64> books;
+        for (const auto &item : items) {
+            if (const auto it = m_contacts.constFind(item.id()); it != m_contacts.cend()) {
+                books.insert(it->addressBookId);
+                forget(item.id());
+            }
+        }
+        updateCounts();
+        for (const qint64 book : std::as_const(books)) {
+            Q_EMIT contactsChanged(book);
+        }
+    });
+    connect(m_monitor, &Akonadi::Monitor::itemsMoved, this, [this](const Akonadi::Item::List &, const Akonadi::Collection &, const Akonadi::Collection &) {
+        reloadSoon();
+    });
+    for (auto signal : {&Akonadi::Monitor::collectionAdded}) {
+        connect(m_monitor, signal, this, &ContactStore::reloadSoon);
+    }
+    connect(m_monitor, qOverload<const Akonadi::Collection &>(&Akonadi::Monitor::collectionChanged), this, &ContactStore::reloadSoon);
+    connect(m_monitor, &Akonadi::Monitor::collectionRemoved, this, &ContactStore::reloadSoon);
+    connect(m_monitor, &Akonadi::Monitor::collectionMoved, this, &ContactStore::reloadSoon);
+
+    // Watching by mime type alone, new address books (an account's first
+    // sync) aren't reported (AKONADI_BUGS.md): watch the accounts too.
+    auto *agents = Akonadi::AgentManager::self();
+    const auto instances = agents->instances();
+    for (const auto &instance : instances) {
+        watchIfContactAccount(instance);
+    }
+    connect(agents, &Akonadi::AgentManager::instanceAdded, this, &ContactStore::watchIfContactAccount);
+}
+
+void ContactStore::watchIfContactAccount(const Akonadi::AgentInstance &instance)
+{
+    if (instance.type().mimeTypes().contains(contactMimeType()) && instance.type().capabilities().contains(QLatin1StringView("Resource"))) {
+        m_monitor->setResourceMonitored(instance.identifier().toLatin1());
+        reloadSoon();
+    }
+}
+
+void ContactStore::reloadSoon()
+{
+    // Nothing to reload before anyone asked.
+    if (m_loaded || m_loading) {
+        m_reload.start();
+    }
+}
+
+void ContactStore::load(std::function<void(grpc::Status)> done)
+{
+    if (m_loaded && !m_loading && !m_reload.isActive()) {
+        done(grpc::Status::OK);
+        return;
+    }
+    m_waiting.push_back(std::move(done));
+    if (!m_loading) {
+        startLoad();
+    }
+}
+
+void ContactStore::startLoad()
+{
+    m_reload.stop();
+    if (m_loading) {
+        m_reloadAfter = true;
+        return;
+    }
+    m_loading = true;
+    auto *job = new Akonadi::CollectionFetchJob(Akonadi::Collection::root(), Akonadi::CollectionFetchJob::Recursive, this);
+    job->fetchScope().setContentMimeTypes({contactMimeType()});
+    job->fetchScope().setListFilter(Akonadi::CollectionFetchScope::NoFilter);
+    connect(job, &KJob::result, this, [this, job] {
+        if (job->error()) {
+            finishLoad(jobStatus(job));
+            return;
+        }
+        Akonadi::Collection::List books;
+        const auto collections = job->collections();
+        for (const auto &c : collections) {
+            if (c.contentMimeTypes().contains(contactMimeType())) {
+                books.append(c);
+            }
+        }
+        // Sorted by account, then name.
+        auto *agents = Akonadi::AgentManager::self();
+        std::sort(books.begin(), books.end(), [agents](const Akonadi::Collection &a, const Akonadi::Collection &b) {
+            const QString aa = agents->instance(a.resource()).name();
+            const QString ba = agents->instance(b.resource()).name();
+            if (aa != ba) {
+                return QString::compare(aa, ba, Qt::CaseInsensitive) < 0;
+            }
+            return QString::compare(a.displayName(), b.displayName(), Qt::CaseInsensitive) < 0;
+        });
+
+        m_addressBooks.clear();
+        m_addressBookIndex.clear();
+        m_contacts.clear();
+        m_byE164.clear();
+        m_byTail.clear();
+        m_sortedDirty = true;
+        for (const auto &c : std::as_const(books)) {
+            v1::AddressBook book;
+            book.set_id(toApiId(c.id()));
+            book.set_account_id(c.resource().toStdString());
+            book.set_account_name(agents->instance(c.resource()).name().toStdString());
+            book.set_name(c.displayName().toStdString());
+            book.set_read_only(!(c.rights() & Akonadi::Collection::CanCreateItem));
+            m_addressBookIndex.insert(c.id(), m_addressBooks.size());
+            m_addressBooks.push_back(book);
+        }
+        if (books.isEmpty()) {
+            finishLoad(grpc::Status::OK);
+            return;
+        }
+        auto pending = std::make_shared<int>(books.size());
+        auto failed = std::make_shared<grpc::Status>();
+        for (const auto &c : std::as_const(books)) {
+            auto *items = new Akonadi::ItemFetchJob(c, this);
+            items->fetchScope().fetchFullPayload();
+            connect(items, &KJob::result, this, [this, items, pending, failed, book = c.id()] {
+                if (items->error()) {
+                    // An address book that can't be read (a resource
+                    // that's offline): keep the others.
+                    qCWarning(lcContacts) << "Reading address book" << book << "failed:" << items->errorString();
+                } else {
+                    const auto all = items->items();
+                    for (const auto &item : all) {
+                        if (item.mimeType() == contactMimeType()) {
+                            store(item, book);
+                        }
+                    }
+                }
+                if (--*pending == 0) {
+                    finishLoad(*failed);
+                }
+            });
+        }
+    });
+}
+
+void ContactStore::finishLoad(const grpc::Status &status)
+{
+    m_loading = false;
+    if (status.ok()) {
+        m_loaded = true;
+        updateCounts();
+        qCInfo(lcContacts) << "Loaded" << m_contacts.size() << "contacts in" << m_addressBooks.size() << "address books";
+    } else {
+        qCWarning(lcContacts) << "Loading contacts failed:" << status.error_message().c_str();
+    }
+    if (std::exchange(m_reloadAfter, false)) {
+        startLoad();
+        return;
+    }
+    auto waiting = std::exchange(m_waiting, {});
+    for (auto &done : waiting) {
+        done(status);
+    }
+    if (status.ok()) {
+        // A reload may also have changed what's in them.
+        Q_EMIT addressBooksChanged();
+        for (const auto &book : m_addressBooks) {
+            if (const auto id = fromApiId(book.id())) {
+                Q_EMIT contactsChanged(*id);
+            }
+        }
+    }
+}
+
+void ContactStore::store(const Akonadi::Item &item, qint64 addressBookId)
+{
+    if (!item.hasPayload<KContacts::Addressee>()) {
+        return;
+    }
+    forget(item.id());
+    const auto addressee = item.payload<KContacts::Addressee>();
+    Entry entry;
+    entry.contact = contacts::contactOf(addressee, item.id(), addressBookId, m_numbers);
+    entry.photo = addressee.photo();
+    entry.addressBookId = addressBookId;
+    for (const auto &p : entry.contact.phones()) {
+        const QString number = QString::fromStdString(p.number());
+        if (!p.e164().empty()) {
+            m_byE164[QString::fromStdString(p.e164())].insert(item.id());
+        }
+        if (const QString tail = phone::Numbers::tailKey(number); tail.size() >= 4) {
+            m_byTail[tail].insert(item.id());
+        }
+    }
+    m_contacts.insert(item.id(), std::move(entry));
+    m_sortedDirty = true;
+}
+
+void ContactStore::forget(qint64 itemId)
+{
+    const auto it = m_contacts.constFind(itemId);
+    if (it == m_contacts.cend()) {
+        return;
+    }
+    for (const auto &p : it->contact.phones()) {
+        if (!p.e164().empty()) {
+            m_byE164[QString::fromStdString(p.e164())].remove(itemId);
+        }
+        m_byTail[phone::Numbers::tailKey(QString::fromStdString(p.number()))].remove(itemId);
+    }
+    m_contacts.erase(it);
+    m_sortedDirty = true;
+}
+
+void ContactStore::updateCounts()
+{
+    QHash<qint64, qint64> counts;
+    for (const auto &entry : std::as_const(m_contacts)) {
+        ++counts[entry.addressBookId];
+    }
+    for (auto it = m_addressBookIndex.cbegin(); it != m_addressBookIndex.cend(); ++it) {
+        m_addressBooks[*it].set_contact_count(counts.value(it.key()));
+    }
+}
+
+const v1::AddressBook *ContactStore::addressBook(qint64 id) const
+{
+    const auto it = m_addressBookIndex.constFind(id);
+    return it == m_addressBookIndex.cend() ? nullptr : &m_addressBooks[*it];
+}
+
+const ContactStore::Entry *ContactStore::contact(qint64 id) const
+{
+    const auto it = m_contacts.constFind(id);
+    return it == m_contacts.cend() ? nullptr : &*it;
+}
+
+QList<const ContactStore::Entry *> ContactStore::sorted(std::optional<qint64> addressBookId)
+{
+    if (m_sortedDirty) {
+        m_sorted = m_contacts.keys();
+        std::sort(m_sorted.begin(), m_sorted.end(), [this](qint64 a, qint64 b) {
+            return contacts::lessThan(m_contacts[a].contact.summary(), m_contacts[b].contact.summary());
+        });
+        m_sortedDirty = false;
+    }
+    QList<const Entry *> out;
+    out.reserve(m_sorted.size());
+    for (const qint64 id : std::as_const(m_sorted)) {
+        const Entry &entry = m_contacts[id];
+        if (!addressBookId || entry.addressBookId == *addressBookId) {
+            out.append(&entry);
+        }
+    }
+    return out;
+}
+
+QList<v1::PhoneMatch> ContactStore::findByPhoneNumber(const QString &number) const
+{
+    QSet<qint64> candidates;
+    if (const QString e164 = m_numbers.e164(number); !e164.isEmpty()) {
+        candidates.unite(m_byE164.value(e164));
+    }
+    if (const QString tail = phone::Numbers::tailKey(number); tail.size() >= 4) {
+        candidates.unite(m_byTail.value(tail));
+    }
+    QList<v1::PhoneMatch> matches;
+    for (const qint64 id : std::as_const(candidates)) {
+        const auto found = m_contacts.constFind(id);
+        if (found == m_contacts.cend()) {
+            continue;
+        }
+        const Entry &entry = *found;
+        std::optional<v1::PhoneMatch> best;
+        for (const auto &p : entry.contact.phones()) {
+            const auto quality = m_numbers.match(number, QString::fromStdString(p.number()));
+            if (quality == phone::Match::None || (best && best->exact())) {
+                continue;
+            }
+            if (!best || quality == phone::Match::Exact) {
+                v1::PhoneMatch match;
+                *match.mutable_contact() = entry.contact.summary();
+                *match.mutable_phone() = p;
+                match.set_exact(quality == phone::Match::Exact);
+                best = match;
+            }
+        }
+        if (best) {
+            matches.append(*best);
+        }
+    }
+    std::sort(matches.begin(), matches.end(), [](const v1::PhoneMatch &a, const v1::PhoneMatch &b) {
+        if (a.exact() != b.exact()) {
+            return a.exact();
+        }
+        return contacts::lessThan(a.contact(), b.contact());
+    });
+    return matches;
+}
+
+} // namespace e39pim

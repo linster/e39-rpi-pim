@@ -56,6 +56,9 @@ public:
     grpc::ServerUnaryReactor *SetAccountOnline(grpc::CallbackServerContext *context,
                                                const v1::SetAccountOnlineRequest *request,
                                                v1::Account *response) override;
+    grpc::ServerUnaryReactor *SetContactsEnabled(grpc::CallbackServerContext *context,
+                                                 const v1::SetContactsEnabledRequest *request,
+                                                 v1::Account *response) override;
     grpc::ServerUnaryReactor *SyncNow(grpc::CallbackServerContext *context,
                                       const v1::SyncNowRequest *request,
                                       google::protobuf::Empty *response) override;

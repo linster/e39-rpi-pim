@@ -1,5 +1,6 @@
 #include "mailaccounts.h"
 
+#include "resources.h"
 #include "secrets.h"
 
 #include <KIMAP/LoginJob>
@@ -21,7 +22,6 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusMessage>
-#include <QStandardPaths>
 #include <QLoggingCategory>
 #include <QPointer>
 #include <QTimer>
@@ -356,15 +356,8 @@ void removeIdentityAndTransport(uint uoid)
 
 std::optional<uint> resourceIdentity(const QString &resourceId)
 {
-    // The resource's settings file (kcfg group "cache"), named after the
-    // agent's process (with Akonadi's instance namespace, if any).
-    QString file;
-    for (const QString &name : {Akonadi::ServerManager::addNamespace(resourceId) + QStringLiteral("rc"), resourceId + QStringLiteral("rc")}) {
-        file = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, name);
-        if (!file.isEmpty()) {
-            break;
-        }
-    }
+    // kcfg group "cache".
+    const QString file = resourceConfigFile(resourceId);
     if (file.isEmpty()) {
         return std::nullopt;
     }

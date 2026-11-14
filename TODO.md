@@ -444,24 +444,37 @@ items (`text/directory`) and groups as `KContacts::ContactGroup`
 (`akonadi-contacts`). Closes linster/e39-rpi#7 ("Figure out
 People/Contacts app") together with phase 11.
 
-- [ ] API `contacts.proto` (`ContactService`): `ListAddressBooks`,
-      `ListContacts` (sorted, paged; name, photo thumbnail?, phones,
-      e-mails, addresses), `GetContact`, `FindByPhoneNumber(number)` (for
-      caller names from the Bluetooth phone; normalise numbers, E.164),
-      `SearchContacts(text)`, `WatchContacts`; later Create/Update/Delete.
-- [ ] CardDAV: `AddCalDavAccount` also adds the server's address books
-      (`$default$|CardDav|<url>` in `remoteUrls`), behind a `contacts` flag
-      (rename to `AddDavAccount`?). Existing accounts: an
-      `EnableContacts(account)` call.
-- [ ] Image: `vcardresource` for tests; maybe `contactsresource` (local
-      address book) if the HMI should store contacts without an account.
-- [ ] Bridge: `ContactStore` (cache, Monitor), phone-number index for fast
-      `FindByPhoneNumber`, photos scaled down in the bridge.
-- [ ] Tests: vCard test data (`testdata/contacts.vcf`), Radicale as CardDAV
-      server, number matching (+1 306 ..., 306-..., local numbers).
-- [ ] HMI repositories in `gui/apps/pim/contacts/repo/`
-      (`ContactsGrpcClient`, `RemoteContactsRepository`, a
-      `CallerIdLookup` the telephone/Bluetooth code can use).
+Bridge side done 2026-11-14 on branch `pim-contacts` (README
+"Contacts").
+
+- [x] API `contacts.proto` (`ContactService`): address books, sorted pages,
+      `GetContact`, `SearchContacts`, `FindByPhoneNumber` (libphonenumber,
+      E.164, exact/weak matches), `GetContactPhoto` (scaled JPEG),
+      `WatchContacts`. Read-only.
+- [x] CardDAV: `AddCalDavAccount.contacts`, `SetContactsEnabled`,
+      `Account.contacts_enabled` (the DAV resource is restarted to turn
+      them off: AKONADI_BUGS.md).
+- [x] Bridge: `ContactStore` (all in memory, monitor by type and resource,
+      phone index), `ContactService`.
+- [x] Tests: `testdata/contacts.vcf`, `contacts_test` (no Akonadi),
+      `contactservice_test` (vCard resource), Radicale CardDAV in
+      `accounts_test`.
+- [x] HMI repositories in `gui/apps/pim/contacts/repo/` (e39-rpi branch
+      `pim-contacts`): `ContactsGrpcClient`, `ContactsRepository` (remote
+      and fake, `PimConfig.Contacts.useFakeData`), `CallerIdLookup` (3 s,
+      cached) for the telephone code, account toggle
+      (`setContactsEnabled`), Contacts debug window, tests.
+- [ ] Google contacts: not tested without a Google account (the resource
+      syncs them; check they show with the phone types right).
+- [ ] Contact groups (`KContacts::ContactGroup`): ignored for now.
+- [ ] `writes_test` `deleteWholeSeries` failed once in ~5 runs: right
+      after a delete, `ListEvents` can still show the event (the calendar
+      cache updates from Akonadi's notice, a moment later). The HMI
+      re-queries on the change notice, so it only lingers briefly; the
+      bridge could drop deleted items from its cache when the delete job
+      finishes (read your own writes).
+- [ ] Creating and editing contacts (e.g. "save this caller"), if wanted.
+- [ ] Photos given as URLs (Google): not downloaded yet.
 
 ## Phase 11: e39-rpi UI for mail and contacts
 

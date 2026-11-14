@@ -6,16 +6,17 @@ Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phase 7 done** (phase 6, on the Pi, partly: the Yocto layer runs
-it in QEMU). The container runs Akonadi and the bridge; the bridge reads
-and writes calendars, events and to-dos (`CalendarService`,
-`TodoService`), sets up accounts (CalDAV, Google; `AccountService`,
-`AuthService`), reads and sends mail (`MailService`) and reports Akonadi's
-state (`StatusService`). The HMI
+**Status: phases 7–8 and 10 (bridge side) done** (phase 6, on the Pi, in
+progress: the Yocto layer runs it in QEMU). The container runs Akonadi and
+the bridge; the bridge reads and writes calendars, events and to-dos
+(`CalendarService`, `TodoService`), sets up accounts (CalDAV with CardDAV,
+Google, mail; `AccountService`, `AuthService`), reads and sends mail
+(`MailService`), serves contacts and caller names (`ContactService`) and
+reports Akonadi's state (`StatusService`). The HMI
 (branch `pim-calendar` of e39-rpi) shows events in its week and month
 views, saves them from its event editor, has a to-do list, account
-screens, and a calendar debug window. Next: mail accounts (phase 8), the
-HMI's mail app (9), contacts (10, 11), and the rest of phase 6 on the Pi. The work plan is in
+screens, mail and contacts repositories, and debug windows. Next: the mail
+and contacts screens (phase 11) and the rest of phase 6 on the Pi. The work plan is in
 [`TODO.md`](TODO.md); problems found in Akonadi and KDE PIM, and what the
 bridge does about them, in [`AKONADI_BUGS.md`](AKONADI_BUGS.md); packaging
 it for the device (e39-rpi-yocto) in
@@ -115,9 +116,8 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
 | `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
 | `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `GetMessageHtml` (plus the HTML body, for a web view), `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
+| `contacts.proto` | `ContactService` | `ListAddressBooks`, `ListContacts` (sorted, paged), `GetContact`, `SearchContacts`, `FindByPhoneNumber` (caller names), `GetContactPhoto`, `WatchContacts` (stream). See "Contacts" below. |
 | `common.proto` | | `Date`; ID and error conventions. |
-
-Contacts come later as a new service in `v1` (TODO phase 10).
 
 ### Events
 
@@ -242,6 +242,36 @@ Akonadi. Mail accounts (IMAP + SMTP) are set up through `AccountService`
 - **Search** (`SearchMessages`) matches subject, sender and recipients in
   the cached headers; no full-text search (Akonadi's needs the indexing
   agent, Xapian).
+
+## Contacts
+
+`ContactService` (`contacts.proto`; phase 10) serves the contacts of the
+accounts the bridge already has, read-only:
+
+- **Where they come from:** CalDAV accounts' address books (CardDAV, found
+  from the same URL: `AddCalDavAccount` with `contacts`, or
+  `SetContactsEnabled` for an existing account; `Account.contacts_enabled`)
+  and Google accounts (the resource syncs contacts with the calendars).
+  Akonadi stores them as `KContacts::Addressee` items (`text/directory`).
+- **All in memory** (`src/contactstore.cpp`): every address book and
+  contact, loaded on first use, kept current by a monitor (by type and by
+  resource, so a new account's address books are noticed), sorted by
+  family name (`sort_key`: upper case, accents removed), with an index by
+  phone number. Contacts are few; the HMI wants them fast.
+- **Caller names** (`FindByPhoneNumber`): numbers are normalised with
+  libphonenumber (`src/phonenumbers.cpp`) to E.164, with a default region
+  for numbers without a country code (`E39PIM_PHONE_REGION`, default
+  `CA`), and compared with its `IsNumberMatch`: "+1 306 555 0123" and
+  "(306) 555-0123" are the same number (exact); "555-0123" in a contact
+  matches any area code's 555-0123 (weak, listed after exact matches).
+- **Search** (`SearchContacts`): names, nickname, organization and e-mail
+  addresses, case- and accent-insensitive; a search that's only a number
+  ("306 555") matches phone digits.
+- **Photos** (`GetContactPhoto`): pictures stored in the contact, scaled
+  down in the bridge and sent as JPEG; pictures given only as a URL aren't
+  downloaded.
+- **Turning CardDAV off** restarts the DAV resource instead of
+  reconfiguring it (it keeps removed URLs, AKONADI_BUGS.md).
 
 ## Mail accounts
 
@@ -672,6 +702,15 @@ user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
   set up; a reply with Bcc; a forward) through an SMTP server the test
   starts (aiosmtpd), the copy in the sent folder, replied/forwarded flags,
   "Local Folders" not an account.
+- `tests/contacts_test.cpp`: `testdata/contacts.vcf` (accents, a company
+  without a person, an e-mail-only contact, numbers written different
+  ways, a photo) through KContacts → contacts.proto; sorting, search,
+  phone-number normalisation and matching.
+- `tests/contactservice_test.cpp` (`akonadi-sqlite-contactservice_test`):
+  a vCard file resource with that file: address books, pages, details,
+  search, caller lookup (exact, weak, none), photos (scaled), change
+  notices. `tests/accounts_test.cpp` `calDavContacts`: CardDAV against
+  Radicale, turned on and off.
 - `tests/maildiscovery_test.cpp`: autoconfig files (ISPDB format):
   password vs. OAuth2 servers, placeholders, incomplete files.
 - `tests/mailaccounts_test.cpp` (`akonadi-sqlite-mailaccounts_test`): mail
@@ -721,6 +760,10 @@ on permanent UTC-6.
 - Mail: `src/mailstore.cpp` (folders, header cache, notices),
   `src/mailservice.cpp` (MailService, sending, the mail filter agent
   stand-in), `src/mailtext.cpp` (MIME → text).
+- Contacts: `src/contactstore.cpp` (cache, monitor, phone index),
+  `src/contactservice.cpp` (ContactService), `src/contacts.cpp`
+  (KContacts → contacts.proto, search), `src/phonenumbers.cpp`
+  (libphonenumber).
 - Mail accounts: `src/mailaccounts.cpp` (IMAP/SMTP login checks, SMTP
   transport and identity, the IMAP resource's settings and password),
   `src/maildiscovery.cpp` (finding the servers).

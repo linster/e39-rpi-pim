@@ -10,6 +10,9 @@
 #include <Akonadi/ServerManager>
 #include <Akonadi/SpecialMailCollections>
 
+#include <KConfig>
+#include <KConfigGroup>
+
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -85,6 +88,48 @@ bool isAccount(const Akonadi::AgentInstance &instance)
 bool isGoogle(const Akonadi::AgentInstance &instance)
 {
     return instance.type().identifier() == QLatin1StringView(GoogleLogins::AgentType);
+}
+
+// kdepim-runtime resources/dav/resource/settings.cpp: "<user>|<protocol>|<url>".
+const QString CalDavProtocol = QStringLiteral("CalDav");
+const QString CardDavProtocol = QStringLiteral("CardDav");
+
+QString protocolOf(const QString &remoteUrl)
+{
+    return remoteUrl.section(u'|', 1, 1);
+}
+
+// A DAV resource's URLs, from its settings file (kcfg group "General").
+QStringList davRemoteUrls(const QString &resourceId)
+{
+    const QString file = resourceConfigFile(resourceId);
+    if (file.isEmpty()) {
+        return {};
+    }
+    return KConfig(file, KConfig::SimpleConfig).group(QStringLiteral("General")).readEntry("remoteUrls", QStringList());
+}
+
+// The same URLs with (or without) a CardDAV entry for each CalDAV one.
+QStringList withContacts(const QStringList &urls, bool contacts)
+{
+    QStringList out;
+    for (const QString &url : urls) {
+        if (protocolOf(url) != CardDavProtocol) {
+            out << url;
+        }
+    }
+    if (contacts) {
+        for (const QString &url : urls) {
+            if (protocolOf(url) == CalDavProtocol) {
+                QString card = url;
+                card.replace(u'|' + CalDavProtocol + u'|', u'|' + CardDavProtocol + u'|');
+                if (!out.contains(card)) {
+                    out << card;
+                }
+            }
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -170,6 +215,15 @@ v1::Account AccountService::toProto(const Akonadi::AgentInstance &instance) cons
     }
     account.set_status_message(message.toStdString());
     account.set_last_error(m_lastErrors.value(id).toStdString());
+
+    if (account.type() == v1::ACCOUNT_TYPE_CALDAV) {
+        const auto urls = davRemoteUrls(id);
+        account.set_contacts_enabled(std::any_of(urls.cbegin(), urls.cend(), [](const QString &url) {
+            return protocolOf(url) == CardDavProtocol;
+        }));
+    } else if (account.type() == v1::ACCOUNT_TYPE_GOOGLE) {
+        account.set_contacts_enabled(true);
+    }
 
     if (account.type() == v1::ACCOUNT_TYPE_IMAP) {
         if (const auto identity = mailaccounts::resourceIdentity(id)) {
@@ -316,13 +370,14 @@ void AccountService::addCalDavAccount(const v1::AddCalDavAccountRequest *request
     // 3 is the current format; a lower one would make the resource
     // "upgrade" the URLs (and set defaultUsername to "$default$").
     const QVariantMap settings = {
-        {QStringLiteral("RemoteUrls"), QStringList{QStringLiteral("$default$|CalDav|") + url.toString()}},
+        {QStringLiteral("RemoteUrls"), withContacts({QStringLiteral("$default$|CalDav|") + url.toString()}, request->contacts())},
         {QStringLiteral("DefaultUsername"), username},
         {QStringLiteral("RefreshInterval"), refresh},
         {QStringLiteral("DisplayName"), name},
         {QStringLiteral("SettingsVersion"), 3},
     };
-    checkCalDavLogin(url, username, password, [this, url, username, password, name, settings, response, call](grpc::Status status) {
+    const bool contacts = request->contacts();
+    checkCalDavLogin(url, username, password, [this, url, username, password, name, settings, response, call, contacts](grpc::Status status) {
         if (!status.ok()) {
             call.finish(status);
             return;
@@ -336,12 +391,13 @@ void AccountService::addCalDavAccount(const v1::AddCalDavAccountRequest *request
             QLatin1StringView(DavAgentType),
             name,
             settings,
-            [this, response, call, url, username, name](grpc::Status status, Akonadi::AgentInstance instance) {
+            [this, response, call, url, username, name, contacts](grpc::Status status, Akonadi::AgentInstance instance) {
                 if (status.ok()) {
                     qCInfo(lcAccounts) << "Added CalDAV account" << instance.identifier() << "for" << username << "at" << url.host();
                     instance.synchronize();
                     *response = newAccount(instance, name);
                     response->set_state(v1::ACCOUNT_STATE_SYNCING);
+                    response->set_contacts_enabled(contacts);
                 }
                 call.finish(status);
             },
@@ -704,6 +760,47 @@ grpc::ServerUnaryReactor *AccountService::SetAccountOnline(grpc::CallbackServerC
             response->set_state(v1::ACCOUNT_STATE_IDLE);
         }
         call.finish();
+    });
+}
+
+grpc::ServerUnaryReactor *AccountService::SetContactsEnabled(grpc::CallbackServerContext *context,
+                                                             const v1::SetContactsEnabledRequest *request,
+                                                             v1::Account *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        Akonadi::AgentInstance instance;
+        if (auto status = findAccount(request->account_id(), &instance); !status.ok()) {
+            call.finish(status);
+            return;
+        }
+        if (instance.type().identifier() != QLatin1StringView(DavAgentType)) {
+            call.finish(grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                     QStringLiteral("Contacts can be turned on and off for CalDAV accounts only").toStdString()));
+            return;
+        }
+        const QStringList urls = davRemoteUrls(instance.identifier());
+        if (urls.isEmpty()) {
+            call.finish(grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                     QStringLiteral("%1 has no server set up").arg(instance.identifier()).toStdString()));
+            return;
+        }
+        const QStringList changed = withContacts(urls, request->enabled());
+        if (changed == urls) {
+            *response = toProto(instance);
+            call.finish();
+            return;
+        }
+        // Restarted, not reconfigured: the DAV resource keeps URLs that were
+        // removed when it reloads its settings (AKONADI_BUGS.md).
+        configureResourceAndRestart(instance, {{QStringLiteral("RemoteUrls"), changed}}, [this, request, response, call](grpc::Status status, Akonadi::AgentInstance instance) {
+            if (status.ok()) {
+                qCInfo(lcAccounts) << instance.identifier() << "contacts" << (request->enabled() ? "on" : "off");
+                instance.synchronize();
+                *response = toProto(instance);
+                response->set_contacts_enabled(request->enabled());
+            }
+            call.finish(status);
+        });
     });
 }
 

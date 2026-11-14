@@ -12,7 +12,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=e39pim-test:dev
 
-podman build --quiet --target test --file "$ROOT/container/Containerfile" --tag "$IMAGE" "$ROOT" >/dev/null
+# --platform: this machine's, also after an arm64 build retagged the base
+# image (scripts/build-container.sh).
+podman build --quiet --platform "linux/$(podman info --format '{{.Host.Arch}}')" \
+    --target test --file "$ROOT/container/Containerfile" --tag "$IMAGE" "$ROOT" >/dev/null
 
 # As this user (not root), like the runtime image's pim user:
 # gnome-keyring-daemon refuses to run as root in a container (it can't drop

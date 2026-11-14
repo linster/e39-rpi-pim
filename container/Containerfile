@@ -15,6 +15,7 @@ RUN apk add --no-cache \
         libkgapi-dev qtkeychain-dev \
         kmime-dev akonadi-mime-dev kmailtransport-dev kidentitymanagement-dev \
         kimap-dev ksmtp-dev kconfig-dev \
+        kcontacts-dev akonadi-contacts-dev libphonenumber-dev \
         grpc-dev protobuf-dev
 
 # --- kcalendarcore: KCalendarCore with our patches ---------------------------
@@ -111,7 +112,7 @@ RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]
 FROM deps AS test
 RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata \
         gnome-keyring libsecret radicale py3-aiosmtpd dovecot \
-        cyrus-sasl-login cyrus-sasl-crammd5 \
+        cyrus-sasl-login cyrus-sasl-crammd5 libphonenumber \
  && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
 COPY --from=kcalendarcore /out/ /usr/lib/
 COPY --from=kimap /out/ /usr/lib/
@@ -131,6 +132,7 @@ RUN apk add --no-cache \
         dbus tini tzdata \
         gnome-keyring libsecret qtkeychain libkgapi \
         cyrus-sasl-login cyrus-sasl-crammd5 \
+        libphonenumber \
         grpc-cpp libprotobuf \
  # Akonadi starts every agent it finds here: keep only the ones we use
  # (README "Akonadi configuration in the container").
