@@ -2,6 +2,7 @@
 
 #include "e39pim_api/v1/account.grpc.pb.h"
 #include "googlelogin.h"
+#include "maildiscovery.h"
 #include "qtcall.h"
 
 #include <Akonadi/AgentInstance>
@@ -40,6 +41,12 @@ public:
     grpc::ServerUnaryReactor *AddGoogleAccount(grpc::CallbackServerContext *context,
                                                const v1::AddGoogleAccountRequest *request,
                                                v1::StartLoginResponse *response) override;
+    grpc::ServerUnaryReactor *DiscoverMailSettings(grpc::CallbackServerContext *context,
+                                                   const v1::DiscoverMailSettingsRequest *request,
+                                                   v1::DiscoverMailSettingsResponse *response) override;
+    grpc::ServerUnaryReactor *AddMailAccount(grpc::CallbackServerContext *context,
+                                             const v1::AddMailAccountRequest *request,
+                                             v1::Account *response) override;
     grpc::ServerUnaryReactor *StartLogin(grpc::CallbackServerContext *context,
                                          const v1::StartLoginRequest *request,
                                          v1::StartLoginResponse *response) override;
@@ -63,6 +70,9 @@ private:
     void addCalDavAccount(const v1::AddCalDavAccountRequest *request, v1::Account *response, UnaryCall call);
     // Tries the login with one request (PROPFIND): see AddCalDavAccount.
     void checkCalDavLogin(const QUrl &url, const QString &username, const QString &password, std::function<void(grpc::Status)> done);
+    void addMailAccount(const v1::AddMailAccountRequest *request, v1::Account *response, UnaryCall call);
+    // With the servers known: checks both logins, then creates everything.
+    void createMailAccount(const v1::AddMailAccountRequest *request, v1::MailSettings settings, v1::Account *response, UnaryCall call);
     void startLogin(const Akonadi::AgentInstance &instance, const QString &loginHint, v1::StartLoginResponse *response, UnaryCall call,
                     bool removeOnFailure);
     void removeAccount(const Akonadi::AgentInstance &instance, UnaryCall call);
@@ -77,6 +87,7 @@ private:
 
     GoogleLogins &m_googleLogins;
     QNetworkAccessManager *m_network;
+    MailDiscovery *m_mailDiscovery;
     // Last error each account reported (AgentManager::instanceError), until
     // a sync (Running -> Idle) goes through without one.
     QHash<QString, QString> m_lastErrors;

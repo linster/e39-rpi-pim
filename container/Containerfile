@@ -14,6 +14,7 @@ RUN apk add --no-cache \
         kcalendarcore-dev kcalutils-dev \
         libkgapi-dev qtkeychain-dev \
         kmime-dev akonadi-mime-dev kmailtransport-dev kidentitymanagement-dev \
+        kimap-dev ksmtp-dev kconfig-dev \
         grpc-dev protobuf-dev
 
 # --- kcalendarcore: KCalendarCore with our patches ---------------------------
@@ -46,6 +47,38 @@ RUN wget -q "https://download.kde.org/stable/frameworks/${KCALENDARCORE_VERSION%
  && mkdir -p /out \
  && strip --strip-unneeded -o /out/libKF6CalendarCore.so.${KCALENDARCORE_VERSION} build/bin/libKF6CalendarCore.so.${KCALENDARCORE_VERSION}
 
+# --- kimap: KIMAP with our patches ---------------------------------------------
+# Like kcalendarcore above: Alpine's release, built from KDE's tarball with
+# container/patches/kimap-*.patch applied (AKONADI_BUGS.md: unsolicited
+# FETCH responses taken for results lose mail with servers that set flags
+# themselves, e.g. Dovecot's attachment detection). The test and runtime
+# stages put the library over the package's (same version, same ABI).
+FROM deps AS kimap
+ARG KIMAP_VERSION=26.04.2
+ARG KIMAP_SHA256=0cdb8c01869f82891375f5c7587f02ef8a751e68031aed94e3d0b47f301fc9a8
+RUN apk add --no-cache patch kio-dev ki18n-dev cyrus-sasl-dev \
+ && installed="$(apk list --installed kimap | sed -n 's/^kimap-\([0-9.]*\)-r[0-9]* .*/\1/p')" \
+ && if [ "$installed" != "$KIMAP_VERSION" ]; then \
+        echo "Alpine has kimap $installed, the patched build is $KIMAP_VERSION: update KIMAP_VERSION/_SHA256" >&2; \
+        exit 1; \
+    fi
+WORKDIR /kimap
+COPY container/patches patches
+RUN wget -q "https://download.kde.org/stable/release-service/${KIMAP_VERSION}/src/kimap-${KIMAP_VERSION}.tar.xz" \
+ && echo "${KIMAP_SHA256}  kimap-${KIMAP_VERSION}.tar.xz" | sha256sum -c - \
+ && tar xf "kimap-${KIMAP_VERSION}.tar.xz" \
+ && cd "kimap-${KIMAP_VERSION}" \
+ && for p in ../patches/kimap-*.patch; do patch -p1 < "$p"; done \
+ && cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTING=OFF -DBUILD_QCH=OFF \
+ && cmake --build build \
+ && mkdir -p /out \
+ && lib="$(cd build/bin && ls libKPim6IMAP.so.6.* | head -1)" \
+ && [ -f "/usr/lib/$lib" ] || { echo "$lib isn't the installed library's name: $(ls /usr/lib/libKPim6IMAP.so.6.*)" >&2; exit 1; } \
+ && strip --strip-unneeded -o "/out/$lib" "build/bin/$lib"
+
 # --- build ------------------------------------------------------------------
 FROM deps AS build
 
@@ -73,12 +106,15 @@ RUN gear="$(apk list --installed akonadi | sed -n 's/^akonadi-\([0-9.]*\)-r[0-9]
 #   podman run --rm -v "$PWD:/src:Z" -w /src e39pim-test:dev sh -c 'cmake ...'
 # gnome-keyring + libsecret: the password store (README "Password store");
 # radicale: a CalDAV server for the account tests; py3-aiosmtpd: an SMTP
-# server for the mail tests.
+# server for the mail tests; dovecot: an IMAP server for the mail account
+# tests; cyrus-sasl-*: login methods (as in the runtime image).
 FROM deps AS test
 RUN apk add --no-cache akonadi kdepim-runtime qt6-qtbase-sqlite dbus tzdata \
-        gnome-keyring libsecret radicale py3-aiosmtpd \
+        gnome-keyring libsecret radicale py3-aiosmtpd dovecot \
+        cyrus-sasl-login cyrus-sasl-crammd5 \
  && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
 COPY --from=kcalendarcore /out/ /usr/lib/
+COPY --from=kimap /out/ /usr/lib/
 
 # --- runtime ----------------------------------------------------------------
 FROM ${ALPINE}
@@ -88,11 +124,13 @@ FROM ${ALPINE}
 # resolves TZIDs with it). tini: PID 1, reaps the processes Akonadi starts.
 # gnome-keyring + libsecret: the password store the resources and the bridge
 # keep passwords and tokens in (QtKeychain's libsecret backend; README
-# "Password store").
+# "Password store"). cyrus-sasl-login/-crammd5: the LOGIN and CRAM-MD5
+# mail logins (SASL plugins; PLAIN comes with cyrus-sasl).
 RUN apk add --no-cache \
         akonadi kdepim-runtime qt6-qtbase-sqlite \
         dbus tini tzdata \
         gnome-keyring libsecret qtkeychain libkgapi \
+        cyrus-sasl-login cyrus-sasl-crammd5 \
         grpc-cpp libprotobuf \
  # Akonadi starts every agent it finds here: keep only the ones we use
  # (README "Akonadi configuration in the container").
@@ -115,6 +153,7 @@ RUN apk add --no-cache \
  && rm /usr/share/dbus-1/services/org.kde.kpasswdserver6.service
 
 COPY --from=kcalendarcore /out/ /usr/lib/
+COPY --from=kimap /out/ /usr/lib/
 COPY --from=build /out/usr/bin/e39pim-bridge /usr/bin/
 COPY container/akonadiserverrc /etc/xdg/akonadi/akonadiserverrc
 COPY container/entrypoint.sh container/keyring-init.sh /usr/libexec/e39pim/

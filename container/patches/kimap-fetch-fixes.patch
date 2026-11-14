@@ -1,0 +1,35 @@
+--- a/src/fetchjob.cpp	2026-05-14 03:18:40.000000000 -0400
++++ b/src/fetchjob.cpp	2026-11-13 22:14:32.646028118 -0500
+@@ -278,11 +278,13 @@
+                             if (!parts.contains(partId)) {
+                                 parts[partId] = std::make_shared<KMime::Content>();
+                             }
+-                            parts[partId]->setHead(*it);
++                            parts[partId]->setHead(KMime::CRLFtoLF(*it));
+                             parts[partId]->parse();
+                             msg.parts = parts;
+                         } else {
+-                            message->setHead(*it);
++                            // IMAP sends CRLF; KMime wants LF (as for BODY[] below), or
++                            // header values keep a trailing CR.
++                            message->setHead(KMime::CRLFtoLF(*it));
+                             shouldParseMessage = true;
+                         }
+                     } else { // full payload
+@@ -305,6 +307,16 @@
+                 }
+             }
+ 
++            // Every FETCH this job sends asks for the UID. A response
++            // without one is unsolicited: the server telling about a change
++            // (e.g. flags another session or the server itself set). Taking
++            // it as a result would replace this message's real one with an
++            // empty message with UID -1.
++            if (msg.uid < 0) {
++                qCDebug(KIMAP_LOG) << "Ignoring unsolicited FETCH response for" << id;
++                return;
++            }
++
+             if (shouldParseMessage) {
+                 message->parse();
+             }

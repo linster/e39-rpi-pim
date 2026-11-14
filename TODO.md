@@ -335,8 +335,7 @@ paged lists, messages as text, flags, move, trash, sending, header search,
 - [x] Sending: outbox + dispatcher; the bridge stands in for KMail's mail
       filter agent (README).
 - [x] Search: headers only, in the bridge.
-- [ ] IMAP against a local Dovecot (with phase 8, which sets up IMAP
-      accounts).
+- [x] IMAP against a local Dovecot (phase 8, `tests/mailaccounts_test.cpp`).
 - [ ] Measure: database size with a 10 000-message inbox; memory of the
       IMAP resource and the dispatcher on the Pi; cache expiry of bodies
       (Akonadi's CachePolicy for IMAP folders).
@@ -377,25 +376,36 @@ What's needed (kdepim-runtime/kmailtransport 26.04 sources):
   (`MailTransport::OutlookOAuthTokenRequester`); same browser flow
   (pages arrive through `container/xdg-open`). Later.
 
-- [ ] API in `account.proto`: `AddMailAccount(email, password, name;
-      optional server settings)`, `AddGoogleMailAccount` (or a `mail` flag
-      on `AddGoogleAccount`), mail fields on `Account` (address, identity),
-      `ACCOUNT_TYPE_IMAP`.
-- [ ] Autoconfiguration so the knob form is just e-mail + password: the
-      Thunderbird ISPDB (`autoconfig.thunderbird.net/v1.1/<domain>`), the
-      domain's `autoconfig.<domain>` / `.well-known/autoconfig`, then DNS
-      SRV (`_imaps._tcp`, `_submission._tcp`, RFC 6186), then guesses
-      (`imap.<domain>`, `smtp.<domain>`). Like KMail's account wizard.
-      `DiscoverMailSettings(email)` RPC so the HMI can show what it found.
-- [ ] Check the login (IMAP LOGIN/AUTHENTICATE with `kimap`, SMTP AUTH)
-      before creating anything: UNAUTHENTICATED / UNAVAILABLE as for
-      CalDAV.
-- [ ] Create resource + transport + identity together, remove them
-      together (`RemoveAccount`), including keychain entries.
-- [ ] Gmail decision (a/b/c above), then `AddGoogleAccount` can also set
-      up mail for the same Google account (one login, both scopes).
-- [ ] Tests: Dovecot + an SMTP server in the test image; wrong password,
-      autoconfig from a local ISPDB file, Gmail without Google (as phase 5).
+Done 2026-11-14 on branch `pim-email-accounts` (README "Mail accounts"),
+except Gmail/OAuth2 mail.
+
+- [x] API in `account.proto`: `DiscoverMailSettings`, `AddMailAccount`
+      (servers given or discovered), `ACCOUNT_TYPE_IMAP`,
+      `Account.email_address`/`sender_name`.
+- [x] Autoconfiguration (`src/maildiscovery.cpp`): provider autoconfig,
+      ISPDB, the MX's ISPDB entry, SRV (RFC 6186), guesses that answer.
+- [x] Login checks before creating anything (KIMAP, KSMTP):
+      UNAUTHENTICATED / UNAVAILABLE / FAILED_PRECONDITION (no password
+      login).
+- [x] Resource + transport + identity created together, removed together
+      (`RemoveAccount`), keychain entries included.
+- [x] Tests: Dovecot and an SMTP server with login in the test image
+      (`tests/mailaccounts_test.cpp`, `tests/maildiscovery_test.cpp`).
+      This also covers phase 7's IMAP item.
+- [x] Found and fixed on the way (AKONADI_BUGS.md): KIMAP losing a
+      folder's mail on unsolicited FETCH responses and keeping CRs in
+      headers (patched KIMAP in the image); the IMAP resource never
+      reading a password stored after it started; the mail monitor not
+      reporting a new account's folders; counts going stale during a sync.
+- [ ] Gmail decision (a/b/c above). Until then Gmail works with an app
+      password (b): the ISPDB lists a password login next to OAuth2, and
+      `DiscoverMailSettings` says `app_password_needed`. Outlook.com
+      (OAuth2 only) gets FAILED_PRECONDITION.
+- [ ] Try against real providers (Fastmail, an ISP's Dovecot, Gmail app
+      password) from the dev bridge.
+- [ ] Changing an account's password or servers (`UpdateMailAccount`):
+      not yet; remove and add again.
+- [ ] Report the KIMAP patches upstream.
 
 ## Phase 9: e39.pim.email repositories (HMI)
 
