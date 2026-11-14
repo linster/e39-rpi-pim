@@ -7,8 +7,11 @@
 #include <Akonadi/AgentType>
 #include <Akonadi/CollectionFetchJob>
 #include <Akonadi/CollectionFetchScope>
+#include <Akonadi/ItemCreateJob>
+#include <Akonadi/ItemDeleteJob>
 #include <Akonadi/ItemFetchJob>
 #include <Akonadi/ItemFetchScope>
+#include <Akonadi/ItemModifyJob>
 #include <Akonadi/Monitor>
 
 #include <KContacts/Addressee>
@@ -26,6 +29,23 @@ namespace {
 
 // Changes come in bursts (an account's first sync).
 constexpr int ReloadMs = 500;
+// How long the bridge's own deletes are remembered, at most.
+constexpr qint64 KeepDeletedMs = 10 * 60 * 1000;
+// Akonadi's error text for a revision conflict.
+constexpr QLatin1StringView RevisionConflictMarker("[LLCONFLICT]");
+
+// API revisions are Akonadi's + 1: Akonadi's start at 0, and 0 in the API
+// means "don't check".
+qint64 apiRevision(const Akonadi::Item &item)
+{
+    return item.revision() + 1;
+}
+
+grpc::Status aborted(qint64 revision)
+{
+    return grpc::Status(grpc::StatusCode::ABORTED,
+                        QStringLiteral("The contact changed meanwhile (revision %1 is outdated)").arg(revision).toStdString());
+}
 
 QString contactMimeType()
 {
@@ -65,6 +85,7 @@ ContactStore::ContactStore(QObject *parent)
     connect(m_monitor, &Akonadi::Monitor::itemsRemoved, this, [this](const Akonadi::Item::List &items) {
         QSet<qint64> books;
         for (const auto &item : items) {
+            m_deleted.remove(item.id());
             if (const auto it = m_contacts.constFind(item.id()); it != m_contacts.cend()) {
                 books.insert(it->addressBookId);
                 forget(item.id());
@@ -190,7 +211,7 @@ void ContactStore::startLoad()
                 } else {
                     const auto all = items->items();
                     for (const auto &item : all) {
-                        if (item.mimeType() == contactMimeType()) {
+                        if (item.mimeType() == contactMimeType() && !m_deleted.contains(item.id())) {
                             store(item, book);
                         }
                     }
@@ -234,13 +255,17 @@ void ContactStore::finishLoad(const grpc::Status &status)
 
 void ContactStore::store(const Akonadi::Item &item, qint64 addressBookId)
 {
-    if (!item.hasPayload<KContacts::Addressee>()) {
+    if (!item.hasPayload<KContacts::Addressee>() || m_deleted.contains(item.id())) {
+        return;
+    }
+    // Notifications can come late: never replace a newer version.
+    if (const auto it = m_contacts.constFind(item.id()); it != m_contacts.cend() && apiRevision(item) < it->contact.summary().revision()) {
         return;
     }
     forget(item.id());
     const auto addressee = item.payload<KContacts::Addressee>();
     Entry entry;
-    entry.contact = contacts::contactOf(addressee, item.id(), addressBookId, m_numbers);
+    entry.contact = contacts::contactOf(addressee, item.id(), addressBookId, m_numbers, apiRevision(item));
     entry.photo = addressee.photo();
     entry.addressBookId = addressBookId;
     for (const auto &p : entry.contact.phones()) {
@@ -281,6 +306,142 @@ void ContactStore::updateCounts()
     for (auto it = m_addressBookIndex.cbegin(); it != m_addressBookIndex.cend(); ++it) {
         m_addressBooks[*it].set_contact_count(counts.value(it.key()));
     }
+}
+
+void ContactStore::create(qint64 addressBookId, const v1::ContactFields &fields, WriteDone done)
+{
+    const auto *book = addressBook(addressBookId);
+    if (!book) {
+        done(notFound(QStringLiteral("No address book %1").arg(addressBookId)), {});
+        return;
+    }
+    if (book->read_only()) {
+        done(grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, QStringLiteral("%1 is read-only").arg(QString::fromStdString(book->name())).toStdString()),
+             {});
+        return;
+    }
+    KContacts::Addressee addressee;
+    if (const QString bad = contacts::applyFields(addressee, fields); !bad.isEmpty()) {
+        done(invalidArgument(bad), {});
+        return;
+    }
+    if (!contacts::hasIdentity(addressee)) {
+        done(invalidArgument(QStringLiteral("A contact needs a name, organization, phone number or e-mail address")), {});
+        return;
+    }
+    Akonadi::Item item(contactMimeType());
+    item.setPayload(addressee);
+    auto *job = new Akonadi::ItemCreateJob(item, Akonadi::Collection(addressBookId), this);
+    connect(job, &KJob::result, this, [this, job, addressBookId, addressee, done = std::move(done)] {
+        if (job->error()) {
+            qCWarning(lcContacts) << "Creating a contact failed:" << job->errorString();
+            done(jobStatus(job), {});
+            return;
+        }
+        Akonadi::Item created = job->item();
+        created.setPayload(addressee);
+        qCInfo(lcContacts) << "Created contact" << created.id() << "in" << addressBookId;
+        store(created, addressBookId);
+        updateCounts();
+        Q_EMIT contactsChanged(addressBookId);
+        done(grpc::Status::OK, contacts::contactOf(addressee, created.id(), addressBookId, m_numbers, apiRevision(created)));
+    });
+}
+
+void ContactStore::fetchWritable(qint64 itemId, qint64 revision, std::function<void(grpc::Status, Akonadi::Item, qint64)> done)
+{
+    const auto *entry = contact(itemId);
+    if (!entry) {
+        done(notFound(QStringLiteral("No contact %1").arg(itemId)), {}, 0);
+        return;
+    }
+    const qint64 bookId = entry->addressBookId;
+    if (const auto *book = addressBook(bookId); book && book->read_only()) {
+        done(grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, QStringLiteral("%1 is read-only").arg(QString::fromStdString(book->name())).toStdString()),
+             {}, bookId);
+        return;
+    }
+    auto *job = new Akonadi::ItemFetchJob(Akonadi::Item(itemId), this);
+    job->fetchScope().fetchFullPayload();
+    connect(job, &KJob::result, this, [job, itemId, revision, bookId, done = std::move(done)] {
+        const auto items = job->items();
+        if (job->error() || items.isEmpty() || !items.first().hasPayload<KContacts::Addressee>()) {
+            done(notFound(QStringLiteral("No contact %1").arg(itemId)), {}, bookId);
+            return;
+        }
+        const Akonadi::Item &item = items.first();
+        if (revision > 0 && apiRevision(item) != revision) {
+            done(aborted(revision), {}, bookId);
+            return;
+        }
+        done(grpc::Status::OK, item, bookId);
+    });
+}
+
+void ContactStore::update(qint64 itemId, qint64 revision, const v1::ContactFields &fields, const QStringList &paths, WriteDone done)
+{
+    fetchWritable(itemId, revision, [this, revision, fields, paths, done = std::move(done)](grpc::Status status, Akonadi::Item item, qint64 bookId) {
+        if (!status.ok()) {
+            done(status, {});
+            return;
+        }
+        // The stored contact, changed in place: what the API doesn't know
+        // about (pictures, custom fields, the account's data) stays.
+        auto addressee = item.payload<KContacts::Addressee>();
+        if (const QString bad = contacts::applyFields(addressee, fields, paths); !bad.isEmpty()) {
+            done(invalidArgument(bad), {});
+            return;
+        }
+        if (!contacts::hasIdentity(addressee)) {
+            done(invalidArgument(QStringLiteral("A contact needs a name, organization, phone number or e-mail address")), {});
+            return;
+        }
+        item.setPayload(addressee);
+        auto *job = new Akonadi::ItemModifyJob(item, this);
+        // No conflict dialog: the client is told (ABORTED).
+        job->disableAutomaticConflictHandling();
+        connect(job, &KJob::result, this, [this, job, item, addressee, bookId, revision, done] {
+            if (job->error()) {
+                qCWarning(lcContacts) << "Changing contact" << item.id() << "failed:" << job->errorString();
+                done(job->errorString().contains(RevisionConflictMarker) ? aborted(revision ? revision : apiRevision(item)) : jobStatus(job), {});
+                return;
+            }
+            Akonadi::Item stored = job->item();
+            stored.setPayload(addressee);
+            qCInfo(lcContacts) << "Changed contact" << item.id() << "now revision" << apiRevision(stored);
+            store(stored, bookId);
+            Q_EMIT contactsChanged(bookId);
+            done(grpc::Status::OK, contacts::contactOf(addressee, item.id(), bookId, m_numbers, apiRevision(stored)));
+        });
+    });
+}
+
+void ContactStore::remove(qint64 itemId, qint64 revision, std::function<void(grpc::Status)> done)
+{
+    fetchWritable(itemId, revision, [this, itemId, done = std::move(done)](grpc::Status status, const Akonadi::Item &, qint64 bookId) {
+        if (!status.ok()) {
+            done(status);
+            return;
+        }
+        auto *job = new Akonadi::ItemDeleteJob(Akonadi::Item(itemId), this);
+        connect(job, &KJob::result, this, [this, job, itemId, bookId, done] {
+            if (job->error()) {
+                qCWarning(lcContacts) << "Deleting contact" << itemId << "failed:" << job->errorString();
+                done(jobStatus(job));
+                return;
+            }
+            qCInfo(lcContacts) << "Deleted contact" << itemId;
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            m_deleted.removeIf([now](const auto &entry) {
+                return now - entry.value() > KeepDeletedMs;
+            });
+            m_deleted.insert(itemId, now);
+            forget(itemId);
+            updateCounts();
+            Q_EMIT contactsChanged(bookId);
+            done(grpc::Status::OK);
+        });
+    });
 }
 
 const v1::AddressBook *ContactStore::addressBook(qint64 id) const

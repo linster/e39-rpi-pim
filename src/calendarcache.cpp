@@ -181,6 +181,9 @@ void CalendarCache::startLoad(qint64 collectionId)
         it->items.clear();
         const auto items = job->items();
         for (const auto &item : items) {
+            if (m_deleted.contains(item.id())) {
+                continue;
+            }
             if (auto incidence = incidenceOf(item)) {
                 it->items.insert(item.id(), IncidenceRef{item.id(), item.revision(), incidence});
                 m_itemCollection.insert(item.id(), collectionId);
@@ -206,10 +209,28 @@ void CalendarCache::finishLoad(qint64 collectionId, const grpc::Status &status)
     }
 }
 
+void CalendarCache::forget(qint64 collectionId, qint64 itemId)
+{
+    // Kept until the monitor reports the removal; long gone ones are pruned
+    // (a removal that's never reported: the item wasn't monitored).
+    constexpr qint64 KeepDeletedMs = 10 * 60 * 1000;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_deleted.removeIf([now](const auto &entry) {
+        return now - entry.value() > KeepDeletedMs;
+    });
+    m_deleted.insert(itemId, now);
+    remove(collectionId, itemId);
+}
+
 KCalendarCore::Incidence::Ptr CalendarCache::store(qint64 collectionId, const Akonadi::Item &item)
 {
     auto it = m_collections.find(collectionId);
     if (it == m_collections.end()) {
+        return {};
+    }
+    if (m_deleted.contains(item.id())) {
+        // A notification from before the bridge deleted it, arriving late.
+        qCDebug(lcCache) << "Ignoring deleted item" << item.id();
         return {};
     }
     if (it->loading) {
@@ -315,6 +336,7 @@ void CalendarCache::onItemChanged(const Akonadi::Item &item)
 
 void CalendarCache::onItemRemoved(const Akonadi::Item &item)
 {
+    m_deleted.remove(item.id());
     const qint64 collectionId = item.parentCollection().isValid() ? item.parentCollection().id() : m_itemCollection.value(item.id(), -1);
     if (collectionId < 0) {
         return;

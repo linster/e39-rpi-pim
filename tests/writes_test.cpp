@@ -4,6 +4,9 @@
 
 #include "testbridge.h"
 
+#include <Akonadi/ItemFetchJob>
+#include <Akonadi/ItemFetchScope>
+
 #include <google/protobuf/field_mask.pb.h>
 
 #include <QLoggingCategory>
@@ -317,7 +320,19 @@ private Q_SLOTS:
     {
         const auto curling = occurrence("2026-12-08T07:00:00", "2026-12-09T07:00:00", "Curling");
         QVERIFY(curling);
+        // The series as it is before the delete: what a late notification
+        // (e.g. about the previous test's change) would carry.
+        auto *fetch = new Akonadi::ItemFetchJob(Akonadi::Item(QString::fromStdString(curling->event_id()).toLongLong()));
+        fetch->fetchScope().fetchFullPayload();
+        fetch->fetchScope().setAncestorRetrieval(Akonadi::ItemFetchScope::Parent);
+        QVERIFY(fetch->exec());
+        QCOMPARE(fetch->items().size(), 1);
+        const Akonadi::Item stale = fetch->items().first();
+
         QVERIFY(remove(*curling, false).ok());
+        // The late notification arrives after the delete: it must not bring
+        // the series back (read your own writes).
+        m_bridge.store->cache().put(stale.parentCollection().id(), stale);
         for (const auto &o : listEvents("2026-11-01T07:00:00", "2027-02-01T07:00:00")) {
             QVERIFY2(!QString::fromStdString(o.summary()).startsWith(QStringLiteral("Curling")), o.summary().c_str());
         }

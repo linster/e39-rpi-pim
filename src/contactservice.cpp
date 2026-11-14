@@ -247,6 +247,90 @@ grpc::ServerUnaryReactor *ContactService::GetContactPhoto(grpc::CallbackServerCo
     });
 }
 
+grpc::ServerUnaryReactor *ContactService::CreateContact(grpc::CallbackServerContext *context,
+                                                        const v1::CreateContactRequest *request,
+                                                        v1::Contact *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        whenLoaded(call, [this, request, response, call] {
+            qint64 book = -1;
+            if (request->address_book_id().empty()) {
+                for (const auto &b : m_store.addressBooks()) {
+                    if (!b.read_only()) {
+                        book = fromApiId(b.id()).value_or(-1);
+                        break;
+                    }
+                }
+                if (book < 0) {
+                    call.finish(grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                             "No writable address book (turn on contacts for an account)"));
+                    return;
+                }
+            } else {
+                const auto id = fromApiId(request->address_book_id());
+                if (!id || !m_store.addressBook(*id)) {
+                    call.finish(notFound(QStringLiteral("No address book %1").arg(QString::fromStdString(request->address_book_id()))));
+                    return;
+                }
+                book = *id;
+            }
+            m_store.create(book, request->contact(), [response, call](grpc::Status status, const v1::Contact &contact) {
+                if (status.ok()) {
+                    *response = contact;
+                }
+                call.finish(status);
+            });
+        });
+    });
+}
+
+grpc::ServerUnaryReactor *ContactService::UpdateContact(grpc::CallbackServerContext *context,
+                                                        const v1::UpdateContactRequest *request,
+                                                        v1::Contact *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        if (request->revision() < 0) {
+            call.finish(invalidArgument(QStringLiteral("revision can't be negative")));
+            return;
+        }
+        QStringList paths;
+        for (const auto &path : request->update_mask().paths()) {
+            paths << QString::fromStdString(path);
+        }
+        whenLoaded(call, [this, request, response, call, paths] {
+            const auto id = fromApiId(request->contact_id());
+            if (!id || !m_store.contact(*id)) {
+                call.finish(noContact(request->contact_id()));
+                return;
+            }
+            m_store.update(*id, request->revision(), request->contact(), paths, [response, call](grpc::Status status, const v1::Contact &contact) {
+                if (status.ok()) {
+                    *response = contact;
+                }
+                call.finish(status);
+            });
+        });
+    });
+}
+
+grpc::ServerUnaryReactor *ContactService::DeleteContact(grpc::CallbackServerContext *context,
+                                                        const v1::DeleteContactRequest *request,
+                                                        google::protobuf::Empty * /*response*/)
+{
+    return onQt(context, [this, request](UnaryCall call) {
+        whenLoaded(call, [this, request, call] {
+            const auto id = fromApiId(request->contact_id());
+            if (!id || !m_store.contact(*id)) {
+                call.finish(noContact(request->contact_id()));
+                return;
+            }
+            m_store.remove(*id, request->revision(), [call](grpc::Status status) {
+                call.finish(status);
+            });
+        });
+    });
+}
+
 grpc::ServerWriteReactor<v1::ContactNotice> *ContactService::WatchContacts(grpc::CallbackServerContext * /*context*/,
                                                                           const v1::WatchContactsRequest * /*request*/)
 {

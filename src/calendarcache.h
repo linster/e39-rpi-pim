@@ -49,10 +49,9 @@ public:
     {
         store(collectionId, item);
     }
-    void forget(qint64 collectionId, qint64 itemId)
-    {
-        remove(collectionId, itemId);
-    }
+    // Also remembers the item as deleted, so a late notification (from
+    // before the delete) doesn't bring it back.
+    void forget(qint64 collectionId, qint64 itemId);
 
 Q_SIGNALS:
     // Calendars added, removed, renamed, recoloured...
@@ -94,6 +93,10 @@ private:
     Akonadi::Monitor *m_monitor;
     QHash<qint64, Entry> m_collections;
     QHash<qint64, qint64> m_itemCollection; // item ID -> collection ID (loaded items)
+    // The bridge's own deletes Akonadi hasn't reported yet (item ID -> when,
+    // ms since the epoch): notifications about them are stale. Item IDs
+    // aren't reused.
+    QHash<qint64, qint64> m_deleted;
 };
 
 } // namespace e39pim

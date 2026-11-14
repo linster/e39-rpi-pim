@@ -38,6 +38,15 @@ public:
     grpc::ServerUnaryReactor *GetContactPhoto(grpc::CallbackServerContext *context,
                                               const v1::GetContactPhotoRequest *request,
                                               v1::ContactPhoto *response) override;
+    grpc::ServerUnaryReactor *CreateContact(grpc::CallbackServerContext *context,
+                                            const v1::CreateContactRequest *request,
+                                            v1::Contact *response) override;
+    grpc::ServerUnaryReactor *UpdateContact(grpc::CallbackServerContext *context,
+                                            const v1::UpdateContactRequest *request,
+                                            v1::Contact *response) override;
+    grpc::ServerUnaryReactor *DeleteContact(grpc::CallbackServerContext *context,
+                                            const v1::DeleteContactRequest *request,
+                                            google::protobuf::Empty *response) override;
     grpc::ServerWriteReactor<v1::ContactNotice> *WatchContacts(grpc::CallbackServerContext *context,
                                                               const v1::WatchContactsRequest *request) override;
 
