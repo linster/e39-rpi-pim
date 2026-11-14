@@ -284,41 +284,37 @@ Known issues / later:
 
 ## Phase 6: on the Pi
 
-- [ ] Build the arm64 image (`podman build --platform linux/arm64`). Needs
-      `qemu-user-static` + binfmt on the laptop (not installed: arm64
-      containers fail with "Exec format error"), or build on the Pi.
-- [ ] Run it on the Pi by hand (podman installed there temporarily, or the
-      image loaded into a test build); check the HMI talks to it.
-- [ ] Measure RAM (idle, during a first sync, with 1 and 2 accounts) and
-      CPU (startup, first sync, idle, a week query), as in the Yocto
-      README's "Memory usage". Replace the estimates in this README. Check
-      what QtWebEngine costs the Google resource.
+Handover for the Yocto side: [`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md)
+(what the container needs, the layer, how to build and test, pitfalls).
+
+- [x] Yocto layer `meta-e39rpi-pim` (e39-rpi-yocto, branch
+      `claude-pim-integration`): podman from meta-virtualization, the image
+      from an OCI archive loaded on first boot, `e39pim.timer`/`.service`
+      (host network, `--tz`, the volume, journald, clean stop, CPU/IO
+      weights, memory limits). Built and tested in qemux86-64 with an
+      x86-64 image (2026-11-13).
+- [ ] Build the arm64 image (`scripts/build-container.sh --platform
+      linux/arm64`): qemu-user-static + binfmt are on the laptop now and
+      work; not built yet.
+- [ ] qemuarm64 and the Pi with the arm64 image (YOCTO_PACKAGING.md
+      "Testing" has the list): load time, first-boot order, the HMI
+      connecting, a mail account.
+- [ ] Measure RAM (idle, during a first sync, with 1 and 2 accounts, mail
+      accounts too) and CPU (startup, first sync, idle, a week query), as
+      in the Yocto README's "Memory usage". Replace the estimates in this
+      README and the unit's `MemoryHigh`/`MemoryMax`. Check what
+      QtWebEngine costs the Google resource.
 - [ ] musl's allocator: compare a first sync (CPU time, wall time) with
       and without mimalloc preloaded in the image (`LD_PRELOAD`, Alpine's
       `mimalloc2`). musl is the one part of the container approach that
       can be slower than native (allocation-heavy Qt/Akonadi code); if it
       matters and mimalloc doesn't fix it, Debian is the fallback base.
-- [ ] Yocto side: `meta-e39rpi-pim` in e39-rpi-yocto, branch
-      `claude-pim-integration` (worktree `~/e39-rpi-yocto-pim`): podman,
-      the image from an OCI archive, `e39pim.timer`/`.service`. Written,
-      not built yet; build and test in qemux86-64 first.
 - [ ] Can `akonadi_migration_agent` go (~28 MB PSS)? It migrates data from
       older KDE versions; check what its migrations do in 26.04 and whether
       a KDE upgrade of the image needs it.
-- [ ] Power-cut test: pull power during a sync; Akonadi and the bridge must
-      come back with no database repair needed.
-- [ ] `systemd/e39pim.service` for the host: `podman run` with host network,
-      `--tz local`, the volume, `--log-driver=journald`; `After=` the HMI, low
-      `CPUWeight`, `MemoryMax`; `ExecStop` stops Akonadi cleanly.
-- [ ] Write down what `meta-e39rpi-pim` needs (for when the Yocto repo can
-      be changed):
-  - `meta-virtualization` (podman, conmon, crun, netavark) and the kernel
-    options it needs on the Pi.
-  - A recipe that bakes the arm64 image into the rootfs (and loads it on
-    first boot) plus `e39pim.service`, installed only when the layer is in
-    `bblayers.conf`, like `meta-e39rpi-media`.
-  - Replace the Python plan in `layers/meta-e39rpi-pim/README.md` and the
-    TODO/README lines that mention it.
+- [ ] Power-cut test on the Pi: pull power during a sync; Akonadi and the
+      bridge must come back with no database repair needed (passed in
+      qemux86-64).
 
 ## Phase 7: mail in the bridge (Akonadi → gRPC)
 

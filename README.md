@@ -17,7 +17,9 @@ views, saves them from its event editor, has a to-do list, account
 screens, and a calendar debug window. Next: mail accounts (phase 8), the
 HMI's mail app (9), contacts (10, 11), and the rest of phase 6 on the Pi. The work plan is in
 [`TODO.md`](TODO.md); problems found in Akonadi and KDE PIM, and what the
-bridge does about them, in [`AKONADI_BUGS.md`](AKONADI_BUGS.md).
+bridge does about them, in [`AKONADI_BUGS.md`](AKONADI_BUGS.md); packaging
+it for the device (e39-rpi-yocto) in
+[`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md).
 
 ## Architecture
 
