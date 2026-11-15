@@ -433,7 +433,8 @@ Done 2026-11-13 on e39-rpi branch `pim-email`, in
       `synchronize`). IMAP's interval check covers inboxes; decide with
       phase 8 whether `ListMessages`/opening the app should sync
       (`AgentManager::synchronizeCollection`).
-- [ ] Unread count on the main menu: with the mail screens (phase 11).
+- [x] Unread count on the main menu: with the mail screens (phase 11:
+      "Mail (n)", linster/e39-rpi#32).
 
 ## Phase 10: contacts (bridge + e39.pim.contacts repositories)
 
@@ -468,21 +469,62 @@ People/Contacts app") together with phase 11.
 Screens for phases 7–10, with the existing widgets (SmoothScroll lists,
 side panes, knob keyboard), each `@AutoDiscover` and in `Navigator.kt`.
 
-- [ ] Email app: folder list (unread counts) → message list (SmoothScroll,
-      unread bold, from/subject/time) → reader (scroll with the knob;
-      header, text, attachment names) → side pane: reply (quick replies
-      or keyboard), forward, mark unread, flag, move, delete.
-- [ ] Compose screen: to (contact picker from phase 10, or keyboard),
-      subject, text, send; sent/failed notification.
-- [ ] New-mail notifications and an unread badge on the main menu entry.
+The mail app was done in three subphases, each a stacked e39-rpi PR, with
+screen-facing repositories (`gui/apps/pim/email/repo/api/`, no Compose
+code) under the views, so the screens can be redesigned and the rest kept:
+
+- [x] **11.1 Reading mail** (linster/e39-rpi#32): "Mail (n)" on the main
+      menu; folder list with unread counts (the account's name on its first
+      folder); message list, 100 per page (the toolbar and the rows share
+      the knob, so long folders are paged; `MailRepository.messagePage()`
+      walks and keeps the bridge's page tokens), unread bold, flag /
+      attachment / answered / forwarded markers, unread-only filter, mark
+      page read; reader (headers, text, attachment names; the knob scrolls
+      the text until pressed, as in the PDF viewer; newer/older within the
+      page) with a side pane: read/unread, flag, move to folder, delete.
+- [x] **11.2 Writing mail** (linster/e39-rpi#33): new, reply, reply all,
+      forward; To/Cc from a contact picker (a stub: people from recent mail,
+      `RecipientSuggestions`; the contacts app swaps in the address book) or
+      typed; subject and text by keyboard, quick replies; the quoted
+      original; send (the notifier reports sent / not sent). Side panes are
+      SmoothScrolls on the modal knob listener.
+- [x] **11.3 Mail settings** (linster/e39-rpi#34): new-mail and sent
+      notifications on/off, muted accounts (per account: the bridge only
+      reports new mail in inboxes), quick replies (add, edit, move, delete),
+      sample data instead of the bridge.
+- [x] New-mail notifications (phase 7's notifier) and the main menu badge.
+- [x] **UI tests** (linster/e39-rpi#36): a test probe in the HMI (gRPC,
+      only with `E39_TEST_PROBE`) and a pytest runner (`uitest/`: the HMI on
+      a hidden X display, in QEMU or on a Pi; knob input through the probe
+      or as IBus packets; sample or bridge mail), 15 mail test files. They
+      found HMI bugs, fixed there and in linster/e39-rpi#38: the knob losing
+      its item / a press running another row's action after a list laid out
+      again (SmoothScroll, CallWhen, AllocatedIdManager), the notifier's own
+      copy of sample mail and settings (the car platform's second Dagger
+      component), the main menu's count, an unregistered screen.
+- [x] UI tests against the bridge (`pytest --mail bridge`, the dev
+      bridge's Local Folders plus a 250-message folder from
+      `uitest/tools/make-bridge-testmail.py`): folders and the main menu
+      count, paging through the bridge's page tokens, reader actions (each
+      undone), refused delete (no trash) and send (no sending account), new
+      mail arriving in the maildir → notification. 6 tests, repeatable.
+- [ ] UI tests in QEMU (`--target qemu`): needs an image with the probe.
+- [ ] Local Folders: a maildir folder added on disk is listed with no
+      messages until the maildir resource syncs it (listing is cache-only,
+      and nothing asks Akonadi to fetch a new local folder; IMAP accounts'
+      interval sync covers theirs). Sync local folders when they appear, if
+      Local Folders get used beyond tests.
 - [ ] Account setup: "Add Email Account" next to the calendar accounts
       (Calendar → Setup → Accounts becomes a PIM accounts screen shared by
-      the apps?): e-mail + password, autoconfig result, manual server
-      settings as a fallback; Gmail per the phase 8 decision.
+      the apps): e-mail + password, autoconfig result, manual server
+      settings as a fallback; Gmail per the phase 8 decision. With the
+      contacts app.
 - [ ] Contacts app: A–Z list (jump by letter with the knob), details
       (phones, e-mails, addresses), actions: call through the paired phone
       (if the Bluetooth code supports dialing), e-mail (compose), navigate
-      to an address (maps app), show on map.
+      to an address (maps app), show on map; create/edit/"save this caller"
+      (phase 10's writing). The real contact picker for mail (replacing
+      `RecentCorrespondents` in `MailModule`).
 - [ ] Caller names: incoming-call UI uses `CallerIdLookup`.
 - [ ] Driving: decide whether reading/composing is limited while the car
       moves (speed from the I-Bus?).
