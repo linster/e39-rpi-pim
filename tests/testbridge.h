@@ -7,6 +7,8 @@
 #include "authservice.h"
 #include "calendarservice.h"
 #include "calendarstore.h"
+#include "contactservice.h"
+#include "contactstore.h"
 #include "googlelogin.h"
 #include "grpcserver.h"
 #include "mailservice.h"
@@ -179,12 +181,15 @@ public:
         accountService = std::make_unique<AccountService>(*googleLogins);
         mailStore = std::make_unique<MailStore>();
         mailService = std::make_unique<MailService>(*mailStore);
+        contactStore = std::make_unique<ContactStore>();
+        contactService = std::make_unique<ContactService>(*contactStore);
         server = std::make_unique<GrpcServer>();
         server->addService(calendarService.get());
         server->addService(todoService.get());
         server->addService(accountService.get());
         server->addService(authService.get());
         server->addService(mailService.get());
+        server->addService(contactService.get());
         if (!server->start(QStringLiteral("127.0.0.1:0"))) {
             return false;
         }
@@ -194,6 +199,7 @@ public:
         accounts = v1::AccountService::NewStub(channel);
         auth = v1::AuthService::NewStub(channel);
         mail = v1::MailService::NewStub(channel);
+        contacts = v1::ContactService::NewStub(channel);
         return true;
     }
 
@@ -229,12 +235,15 @@ public:
     std::unique_ptr<AccountService> accountService;
     std::unique_ptr<MailStore> mailStore;
     std::unique_ptr<MailService> mailService;
+    std::unique_ptr<ContactStore> contactStore;
+    std::unique_ptr<ContactService> contactService;
     std::unique_ptr<GrpcServer> server;
     std::unique_ptr<v1::CalendarService::Stub> calendars;
     std::unique_ptr<v1::TodoService::Stub> todos;
     std::unique_ptr<v1::AccountService::Stub> accounts;
     std::unique_ptr<v1::AuthService::Stub> auth;
     std::unique_ptr<v1::MailService::Stub> mail;
+    std::unique_ptr<v1::ContactService::Stub> contacts;
 
 private:
     QTemporaryDir m_dir;

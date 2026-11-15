@@ -108,6 +108,22 @@ change may break it.
 - **Upstream:** not reported. A new instance should start at the current
   version.
 
+### DAV resource: removed URLs come back when it reloads its settings
+
+- **What:** `Settings::reloadConfig()` (`resources/dav/resource/
+  settings.cpp`, run on `reconfigure()`) re-reads `remoteUrls` and adds
+  each URL to its in-memory list (`buildUrlsList()`) without clearing it
+  first, then writes that list back (`updateRemoteUrls()`). A URL removed
+  from the settings (CardDAV, to stop syncing contacts) is still in
+  memory, so it comes back and keeps syncing.
+- **Seen:** `tests/accounts_test.cpp` `calDavContacts`: contacts turned
+  off, the address book stayed; `remoteUrls` read back over D-Bus still had
+  the CardDAV entry.
+- **Bridge:** `SetContactsEnabled` saves the new URLs and restarts the
+  resource instead of reconfiguring it (`configureResourceAndRestart()`);
+  the new process builds its list from the file.
+- **Upstream:** not reported. Fix: clear `mUrls` in `buildUrlsList()`.
+
 ### DAV resource: a refused login is "HTTP error (0)", after a long wait
 
 - **What:** on a 401 the KIO HTTP worker asks `kpasswdserver` (a password

@@ -14,6 +14,7 @@
 #include <QDBusReply>
 #include <QDBusServiceWatcher>
 #include <QLoggingCategory>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <algorithm>
@@ -167,6 +168,16 @@ void restartResource(const Akonadi::AgentInstance &instance, std::function<void(
     timer->start();
 }
 
+QString resourceConfigFile(const QString &resourceId)
+{
+    for (const QString &name : {Akonadi::ServerManager::addNamespace(resourceId) + QStringLiteral("rc"), resourceId + QStringLiteral("rc")}) {
+        if (const QString file = QStandardPaths::locate(QStandardPaths::GenericConfigLocation, name); !file.isEmpty()) {
+            return file;
+        }
+    }
+    return {};
+}
+
 QVariant resourceSetting(const Akonadi::AgentInstance &instance, const QString &getter)
 {
     const QString service = Akonadi::ServerManager::agentServiceName(Akonadi::ServerManager::Resource, instance.identifier());
@@ -216,6 +227,22 @@ void configureResource(const Akonadi::AgentInstance &instance, const QVariantMap
             Akonadi::AgentInstance(instance).reconfigure();
         }
         done(status, instance);
+    });
+}
+
+void configureResourceAndRestart(const Akonadi::AgentInstance &instance, const QVariantMap &settings, ResourceDone done)
+{
+    whenRegistered(instance, [instance, settings, done = std::move(done)](grpc::Status status) mutable {
+        if (status.ok()) {
+            status = applySettings(instance, settings);
+        }
+        if (!status.ok()) {
+            done(status, instance);
+            return;
+        }
+        restartResource(instance, [instance, done = std::move(done)](grpc::Status status) {
+            done(status, Akonadi::AgentManager::self()->instance(instance.identifier()));
+        });
     });
 }
 

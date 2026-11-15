@@ -31,6 +31,11 @@ void createResource(const QString &type, const QString &name, const QVariantMap 
 // them.
 void configureResource(const Akonadi::AgentInstance &instance, const QVariantMap &settings, ResourceDone done);
 
+// Applies settings and saves them, then restarts the resource instead of
+// asking it to reload them: for settings a resource can't take back while
+// running (the DAV resource keeps removed URLs, AKONADI_BUGS.md).
+void configureResourceAndRestart(const Akonadi::AgentInstance &instance, const QVariantMap &settings, ResourceDone done);
+
 // Restarts a resource (e.g. so it reads a new password or account), and
 // calls done once the new process is on D-Bus. akonadi_control ignores
 // restarts while a resource is busy, so this waits until it isn't, and
@@ -41,6 +46,11 @@ void restartResource(const Akonadi::AgentInstance &instance, std::function<void(
 // resource over D-Bus; invalid if it isn't running or has no such setting.
 // Blocks for up to a few seconds.
 QVariant resourceSetting(const Akonadi::AgentInstance &instance, const QString &getter);
+
+// A resource's settings file (its kcfg settings), named after the agent's
+// process (with Akonadi's instance namespace, if any); empty if it has none
+// yet. For reading settings without asking the (maybe busy) resource.
+QString resourceConfigFile(const QString &resourceId);
 
 // Calls f once Akonadi::AgentManager knows every agent instance Akonadi has
 // (right after Akonadi has started it may not yet), or with UNAVAILABLE

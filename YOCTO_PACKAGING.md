@@ -77,6 +77,11 @@ qemu-user-static; no VM needed):
   only) freed 14 GB once. Don't prune volumes or containers: other
   projects (maps) have theirs.
 - Check: `podman image inspect e39pim:<commit>-arm64 --format '{{.Architecture}}'` → `arm64`.
+- **After an arm64 build, podman's local `alpine:3.24` tag is the arm64
+  image**: a later build without `--platform` quietly builds arm64 too
+  (seen: an x86-64 test image came out arm64). `scripts/build-container.sh`
+  and `scripts/test.sh` pass the host's platform explicitly now; for
+  other builds, pass `--platform`.
 
 ## The layer: `meta-e39rpi-pim`
 

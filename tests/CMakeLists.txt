@@ -21,6 +21,12 @@ ecm_add_test(mailtext_test.cpp
 )
 target_compile_definitions(mailtext_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
 
+ecm_add_test(contacts_test.cpp
+    TEST_NAME contacts_test
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(contacts_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
 ecm_add_test(maildiscovery_test.cpp
     TEST_NAME maildiscovery_test
     LINK_LIBRARIES e39pim_core Qt6::Test
@@ -69,6 +75,13 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
 )
 target_compile_definitions(mail_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
+
+add_akonadi_isolated_test(
+    SOURCE contactservice_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Gui
+)
+target_compile_definitions(contactservice_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")
 
 # Needs dovecot and aiosmtpd (test image), and the password store.
 add_akonadi_isolated_test(

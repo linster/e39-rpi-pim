@@ -71,8 +71,26 @@ public:
             qWarning() << "radicale didn't start:" << m_process.errorString();
             return false;
         }
-        // Up once it answers; then the calendar.
-        return QTest::qWaitFor([this] { return request("MKCALENDAR", QStringLiteral("/test/cal1/")) == 201; }, 15000);
+        // Up once it answers; then the calendar, and an address book with
+        // one contact (extended MKCOL, RFC 5689).
+        if (!QTest::qWaitFor([this] { return request("MKCALENDAR", QStringLiteral("/test/cal1/")) == 201; }, 15000)) {
+            return false;
+        }
+        const int book = request("MKCOL", QStringLiteral("/test/contacts1/"),
+                                 R"(<?xml version="1.0" encoding="utf-8"?>
+<D:mkcol xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:set><D:prop>
+<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype><D:displayname>Server contacts</D:displayname>
+</D:prop></D:set></D:mkcol>)",
+                                 "application/xml; charset=utf-8");
+        const int card = request("PUT", QStringLiteral("/test/contacts1/server-anna.vcf"),
+                                 "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:server-anna\r\nN:Server;Anna;;;\r\nFN:Anna Server\r\n"
+                                 "TEL;TYPE=CELL:+1 780 555 0161\r\nEND:VCARD\r\n",
+                                 "text/vcard; charset=utf-8");
+        if (book != 201 || card != 201) {
+            qWarning() << "Radicale address book:" << book << card;
+            return false;
+        }
+        return true;
     }
 
     ~Radicale()
@@ -106,11 +124,14 @@ public:
     }
 
     // HTTP status of `verb` on `path`, as the test user; 0 if no answer.
-    int request(const QByteArray &verb, const QString &path)
+    int request(const QByteArray &verb, const QString &path, const QByteArray &body = {}, const QByteArray &contentType = {})
     {
         QNetworkRequest request(QUrl(url() + path.mid(1)));
         request.setRawHeader("Authorization", "Basic " + (RadicaleUser + u':' + RadicalePassword).toUtf8().toBase64());
-        QNetworkReply *reply = m_network.sendCustomRequest(request, verb);
+        if (!contentType.isEmpty()) {
+            request.setRawHeader("Content-Type", contentType);
+        }
+        QNetworkReply *reply = m_network.sendCustomRequest(request, verb, body);
         QSignalSpy finished(reply, &QNetworkReply::finished);
         finished.wait(5000);
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -340,6 +361,7 @@ private Q_SLOTS:
         QVERIFY(added.online());
         QCOMPARE(added.state(), v1::ACCOUNT_STATE_SYNCING);
         QVERIFY2(added.last_error().empty(), added.last_error().c_str());
+        QVERIFY(!added.contacts_enabled());
 
         // Stored the way the resource reads them.
         const auto instance = Akonadi::AgentManager::self()->instance(QString::fromStdString(m_davId));
@@ -447,6 +469,57 @@ private Q_SLOTS:
         QVERIFY(call(m_bridge.accounts.get(), &Accounts::SyncNow, sync).first.ok());
         QTRY_VERIFY_WITH_TIMEOUT(account(m_davId)->last_error().empty(), 30000);
         QCOMPARE(account(m_davId)->state(), v1::ACCOUNT_STATE_IDLE);
+    }
+
+    // The server's address books (CardDAV), turned on and off for the
+    // account.
+    void calDavContacts()
+    {
+        using Contacts = v1::ContactService::Stub;
+        auto bookOf = [this](const std::string &accountId) -> std::optional<v1::AddressBook> {
+            const auto books = call(m_bridge.contacts.get(), &Contacts::ListAddressBooks, v1::ListAddressBooksRequest()).second;
+            for (const auto &b : books.address_books()) {
+                if (b.account_id() == accountId) {
+                    return b;
+                }
+            }
+            return std::nullopt;
+        };
+        v1::SetContactsEnabledRequest request;
+        request.set_account_id(m_davId);
+        request.set_enabled(true);
+        auto [status, updated] = call(m_bridge.accounts.get(), &Accounts::SetContactsEnabled, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QVERIFY(updated.contacts_enabled());
+        const auto instance = Akonadi::AgentManager::self()->instance(QString::fromStdString(m_davId));
+        QCOMPARE(resourceSetting(instance, QStringLiteral("remoteUrls")).toStringList(),
+                 (QStringList{QStringLiteral("$default$|CalDav|") + m_radicale.url(), QStringLiteral("$default$|CardDav|") + m_radicale.url()}));
+        QTRY_VERIFY_WITH_TIMEOUT(account(m_davId)->contacts_enabled(), 10000);
+
+        // The server's address book and its contact.
+        QTRY_VERIFY_WITH_TIMEOUT(bookOf(m_davId) && bookOf(m_davId)->contact_count() == 1, SyncTimeoutMs);
+        v1::FindByPhoneNumberRequest find;
+        find.set_number("780-555-0161");
+        const auto found = call(m_bridge.contacts.get(), &Contacts::FindByPhoneNumber, find).second;
+        QCOMPARE(found.matches_size(), 1);
+        QCOMPARE(found.matches(0).contact().display_name(), "Anna Server");
+        QCOMPARE(found.matches(0).contact().address_book_id(), bookOf(m_davId)->id());
+
+        // Off again: gone from the car (the server keeps it).
+        request.set_enabled(false);
+        std::tie(status, updated) = call(m_bridge.accounts.get(), &Accounts::SetContactsEnabled, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QVERIFY(!updated.contacts_enabled());
+        QTRY_VERIFY_WITH_TIMEOUT(!bookOf(m_davId), SyncTimeoutMs);
+        QCOMPARE(resourceSetting(instance, QStringLiteral("remoteUrls")).toStringList(), QStringList{QStringLiteral("$default$|CalDav|") + m_radicale.url()});
+        QVERIFY(!account(m_davId)->contacts_enabled());
+        QCOMPARE(m_radicale.request("GET", QStringLiteral("/test/contacts1/server-anna.vcf")), 200);
+
+        // Only for CalDAV accounts.
+        request.set_account_id(m_bridge.resource.identifier().toStdString());
+        QCOMPARE(call(m_bridge.accounts.get(), &Accounts::SetContactsEnabled, request).first.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+        request.set_account_id("nope");
+        QCOMPARE(call(m_bridge.accounts.get(), &Accounts::SetContactsEnabled, request).first.error_code(), grpc::StatusCode::NOT_FOUND);
     }
 
     void removeAccount()

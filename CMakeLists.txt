@@ -30,8 +30,12 @@ find_package(KPim6IdentityManagementCore REQUIRED)
 find_package(KPim6IMAP REQUIRED)
 find_package(KPim6SMTP REQUIRED)
 find_package(KF6Config REQUIRED)
+find_package(KF6Contacts REQUIRED)
+find_package(KPim6AkonadiContactCore REQUIRED)
 find_package(Protobuf CONFIG REQUIRED)
 find_package(gRPC CONFIG REQUIRED)
+# After protobuf: its package config loads protobuf too.
+find_package(libphonenumber CONFIG REQUIRED)
 
 add_subdirectory(src)
 
