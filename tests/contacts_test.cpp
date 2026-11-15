@@ -139,6 +139,119 @@ private Q_SLOTS:
         QVERIFY(found(QStringLiteral("nobody")).isEmpty());
     }
 
+    void createFromFields()
+    {
+        v1::ContactFields in;
+        in.set_given_name(" Dana ");
+        in.set_family_name("Whitford");
+        in.set_organization("Work");
+        auto *p = in.add_phones();
+        p->set_number("(403) 555-0142");
+        p->set_type(v1::PHONE_TYPE_WORK);
+        p->set_preferred(true);
+        auto *e = in.add_emails();
+        e->set_address("dana@work.example.com");
+        e->set_type(v1::EMAIL_TYPE_WORK);
+        auto *ad = in.add_addresses();
+        ad->set_type(v1::ADDRESS_TYPE_WORK);
+        ad->set_street("9 Jasper Ave");
+        ad->set_locality("Edmonton");
+        ad->set_region("AB");
+        in.mutable_birthday()->set_year(1985);
+        in.mutable_birthday()->set_month(2);
+        in.mutable_birthday()->set_day(28);
+        in.add_urls("https://work.example.com/dana");
+        in.set_note("Manager");
+
+        KContacts::Addressee a;
+        QCOMPARE(contacts::applyFields(a, in), QString());
+        QVERIFY(contacts::hasIdentity(a));
+        const auto c = contacts::contactOf(a, 7, 42, m_numbers, 3);
+        QCOMPARE(c.summary().display_name(), "Dana Whitford");
+        QCOMPARE(c.summary().sort_key(), "WHITFORD DANA");
+        QCOMPARE(c.summary().revision(), 3);
+        QCOMPARE(c.phones(0).e164(), "+14035550142");
+        QCOMPARE(c.phones(0).type(), v1::PHONE_TYPE_WORK);
+        QVERIFY(c.phones(0).preferred());
+        QCOMPARE(c.emails(0).type(), v1::EMAIL_TYPE_WORK);
+        QCOMPARE(c.addresses(0).type(), v1::ADDRESS_TYPE_WORK);
+        QCOMPARE(c.addresses(0).locality(), "Edmonton");
+        QCOMPARE(c.birthday().day(), 28);
+        QCOMPARE(c.urls(0), "https://work.example.com/dana");
+        QCOMPARE(c.note(), "Manager");
+
+        // Survives a round trip through a vCard (what the resource stores).
+        const QByteArray vcard = KContacts::VCardConverter().exportVCard(a, KContacts::VCardConverter::v3_0);
+        const auto back = contacts::contactOf(KContacts::VCardConverter().parseVCard(vcard), 7, 42, m_numbers);
+        QCOMPARE(back.summary().display_name(), "Dana Whitford");
+        QCOMPARE(back.phones(0).type(), v1::PHONE_TYPE_WORK);
+        QCOMPARE(back.addresses(0).street(), "9 Jasper Ave");
+    }
+
+    void updateKeepsTheRest()
+    {
+        QFile file(QStringLiteral(E39PIM_TESTDATA "/contacts.vcf"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto anna = KContacts::VCardConverter().parseVCards(file.readAll()).first();
+
+        // Only the phones.
+        v1::ContactFields in;
+        in.set_given_name("ignored");
+        auto *p = in.add_phones();
+        p->set_number("+1 306 555 0999");
+        p->set_type(v1::PHONE_TYPE_MOBILE);
+        QCOMPARE(contacts::applyFields(anna, in, {QStringLiteral("phones")}), QString());
+        QCOMPARE(anna.phoneNumbers().size(), 1);
+        QCOMPARE(anna.givenName(), QStringLiteral("Anna"));
+        QCOMPARE(anna.uid(), QStringLiteral("anna-kowalski"));
+        QVERIFY(!anna.photo().isEmpty());
+        QCOMPARE(anna.emails(), QStringList{QStringLiteral("anna@example.com")});
+        QCOMPARE(anna.nickName(), QStringLiteral("Annie"));
+
+        // The name: the formatted name follows.
+        in.set_given_name("Anne");
+        in.set_family_name("Kowalska");
+        QCOMPARE(contacts::applyFields(anna, in, {QStringLiteral("given_name"), QStringLiteral("family_name")}), QString());
+        QCOMPARE(contacts::displayName(anna), QStringLiteral("Anne Kowalska"));
+        // Clearing the birthday.
+        QCOMPARE(contacts::applyFields(anna, v1::ContactFields(), {QStringLiteral("birthday")}), QString());
+        QVERIFY(!anna.birthday().isValid());
+
+        // A formatted name of the account's own is kept.
+        anna.setFormattedName(QStringLiteral("Dr. A. Kowalska"));
+        in.set_given_name("Ann");
+        QCOMPARE(contacts::applyFields(anna, in, {QStringLiteral("given_name")}), QString());
+        QCOMPARE(contacts::displayName(anna), QStringLiteral("Dr. A. Kowalska"));
+    }
+
+    void badFields()
+    {
+        KContacts::Addressee a;
+        v1::ContactFields in;
+        QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("uid")}).isEmpty());
+        in.add_phones()->set_number("call me");
+        QVERIFY(contacts::applyFields(a, in, {QStringLiteral("phones")}).contains(QLatin1StringView("call me")));
+        in.Clear();
+        in.add_emails()->set_address("not an address");
+        QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("emails")}).isEmpty());
+        in.Clear();
+        in.mutable_birthday()->set_month(13);
+        QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("birthday")}).isEmpty());
+        in.Clear();
+        in.add_urls("no scheme");
+        QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("urls")}).isEmpty());
+
+        // Nothing to call it by.
+        KContacts::Addressee empty;
+        QCOMPARE(contacts::applyFields(empty, v1::ContactFields()), QString());
+        QVERIFY(!contacts::hasIdentity(empty));
+        v1::ContactFields phoneOnly;
+        phoneOnly.add_phones()->set_number("555-0100");
+        QCOMPARE(contacts::applyFields(empty, phoneOnly), QString());
+        QVERIFY(contacts::hasIdentity(empty));
+        QCOMPARE(contacts::displayName(empty), QStringLiteral("555-0100"));
+    }
+
     void phoneNumbers()
     {
         QCOMPARE(m_numbers.e164(QStringLiteral("(306) 555-0123")), QStringLiteral("+13065550123"));

@@ -252,6 +252,160 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(list().second.total_count(), 7, 10000);
         QCOMPARE(find("403-555-0142").second.matches(0).contact().display_name(), "Carl Carlson");
     }
+
+    void createContact()
+    {
+        v1::CreateContactRequest request;  // no address book: the first writable one
+        auto *in = request.mutable_contact();
+        in->set_given_name("Dana");
+        in->set_family_name("Whitford");
+        auto *p = in->add_phones();
+        p->set_number("(403) 555-0177");
+        p->set_type(v1::PHONE_TYPE_WORK);
+        in->add_emails()->set_address("dana@work.example.com");
+        auto [status, dana] = call(m_bridge.contacts.get(), &Contacts::CreateContact, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QCOMPARE(dana.summary().address_book_id(), m_bookId);
+        QCOMPARE(dana.summary().display_name(), "Dana Whitford");
+        QCOMPARE(dana.phones(0).e164(), "+14035550177");
+        QVERIFY(dana.summary().revision() >= 1);
+
+        // Read your own writes: there right away.
+        QVERIFY(names(list().second).contains(QStringLiteral("Dana Whitford")));
+        QCOMPARE(find("403 555 0177").second.matches(0).contact().display_name(), "Dana Whitford");
+        // The resource writes it to its file.
+        QTRY_VERIFY_WITH_TIMEOUT([this] {
+            QFile f(vcfPath());
+            return f.open(QIODevice::ReadOnly) && f.readAll().contains("Whitford");
+        }(), 30000);
+
+        // Nothing to call it by; a bad field; an unknown book.
+        request.mutable_contact()->Clear();
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::CreateContact, request).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        request.mutable_contact()->add_emails()->set_address("nope");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::CreateContact, request).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        request.set_address_book_id("999999");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::CreateContact, request).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
+
+    void updateContact()
+    {
+        v1::GetContactRequest get;
+        get.set_contact_id(idOf("Anna Kowalski"));
+        const auto before = call(m_bridge.contacts.get(), &Contacts::GetContact, get).second;
+
+        // Only the nickname and the numbers; the rest (picture, e-mail,
+        // address) stays.
+        v1::UpdateContactRequest request;
+        request.set_contact_id(before.summary().id());
+        request.set_revision(before.summary().revision());
+        request.mutable_contact()->set_nickname("Ania");
+        request.mutable_contact()->set_given_name("ignored: not in the mask");
+        auto *p = request.mutable_contact()->add_phones();
+        p->set_number("+1 306 555 0999");
+        p->set_type(v1::PHONE_TYPE_MOBILE);
+        request.mutable_update_mask()->add_paths("nickname");
+        request.mutable_update_mask()->add_paths("phones");
+        auto [status, after] = call(m_bridge.contacts.get(), &Contacts::UpdateContact, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QCOMPARE(after.nickname(), "Ania");
+        QCOMPARE(after.summary().display_name(), "Anna Kowalski");
+        QCOMPARE(after.phones_size(), 1);
+        QCOMPARE(after.phones(0).e164(), "+13065550999");
+        QCOMPARE(after.emails(0).address(), "anna@example.com");
+        QCOMPARE(after.addresses(0).locality(), "Regina");
+        QVERIFY(after.summary().has_photo());
+        QVERIFY(after.summary().revision() > before.summary().revision());
+
+        // Right away: the new number finds her, the old one doesn't.
+        QCOMPARE(find("306 555 0999").second.matches(0).contact().display_name(), "Anna Kowalski");
+        const auto oldNumber = find("+13065550123").second;
+        for (const auto &m : oldNumber.matches()) {
+            QVERIFY(m.contact().display_name() != "Anna Kowalski");
+        }
+        // The picture is still in the file.
+        QTRY_VERIFY_WITH_TIMEOUT([this] {
+            QFile f(vcfPath());
+            const QByteArray data = f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+            return data.contains("Ania") && data.contains("PHOTO");
+        }(), 30000);
+
+        // Based on the old revision: refused.
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::UpdateContact, request).first.error_code(), grpc::StatusCode::ABORTED);
+        request.set_revision(0);
+        request.mutable_update_mask()->add_paths("uid");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::UpdateContact, request).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        request.set_contact_id("999999");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::UpdateContact, request).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
+
+    void deleteContact()
+    {
+        const std::string id = idOf("Dana Whitford");
+        v1::GetContactRequest get;
+        get.set_contact_id(id);
+        const auto dana = call(m_bridge.contacts.get(), &Contacts::GetContact, get).second;
+
+        v1::DeleteContactRequest request;
+        request.set_contact_id(id);
+        request.set_revision(dana.summary().revision() + 1);
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::DeleteContact, request).first.error_code(), grpc::StatusCode::ABORTED);
+        request.set_revision(dana.summary().revision());
+        const auto status = call(m_bridge.contacts.get(), &Contacts::DeleteContact, request).first;
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QVERIFY(!names(list().second).contains(QStringLiteral("Dana Whitford")));
+        QCOMPARE(find("403 555 0177").second.matches_size(), 0);
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::DeleteContact, request).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
+
+    void readOnlyAddressBook()
+    {
+        const QString path = m_dir.filePath(QStringLiteral("readonly.vcf"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("BEGIN:VCARD\nVERSION:3.0\nUID:ro\nN:Only;Read;;;\nFN:Read Only\nEND:VCARD\n");
+        file.close();
+        bool done = false;
+        grpc::Status status;
+        Akonadi::AgentInstance resource;
+        createResource(QStringLiteral("akonadi_vcard_resource"),
+                       QStringLiteral("Read-only contacts"),
+                       {{QStringLiteral("Path"), path}, {QStringLiteral("DisplayName"), QStringLiteral("Read-only contacts")}, {QStringLiteral("ReadOnly"), true}},
+                       [&](grpc::Status s, const Akonadi::AgentInstance &instance) {
+                           status = s;
+                           resource = instance;
+                           done = true;
+                       });
+        QVERIFY(QTest::qWaitFor([&] { return done; }, AkonadiTimeoutMs));
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        auto *sync = new Akonadi::ResourceSynchronizationJob(resource);
+        QVERIFY(sync->exec());
+
+        std::string bookId;
+        bool readOnly = false;
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto books = call(m_bridge.contacts.get(), &Contacts::ListAddressBooks, v1::ListAddressBooksRequest()).second;
+            for (const auto &b : books.address_books()) {
+                if (b.account_id() == resource.identifier().toStdString() && b.contact_count() == 1) {
+                    bookId = b.id();
+                    readOnly = b.read_only();
+                    return true;
+                }
+            }
+            return false;
+        }(), 30000);
+        QVERIFY(readOnly);
+
+        v1::CreateContactRequest create;
+        create.set_address_book_id(bookId);
+        create.mutable_contact()->set_given_name("Nobody");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::CreateContact, create).first.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+        v1::UpdateContactRequest update;
+        update.set_contact_id(idOf("Read Only"));
+        update.mutable_contact()->set_nickname("x");
+        update.mutable_update_mask()->add_paths("nickname");
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::UpdateContact, update).first.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+    }
 };
 
 QTEST_MAIN(ContactServiceTest)

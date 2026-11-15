@@ -466,14 +466,16 @@ Bridge side done 2026-11-14 on branch `pim-contacts` (README
       (`setContactsEnabled`), Contacts debug window, tests.
 - [ ] Google contacts: not tested without a Google account (the resource
       syncs them; check they show with the phone types right).
+- [x] Creating, editing, deleting contacts (`CreateContact`,
+      `UpdateContact` with a field mask, `DeleteContact`; revisions).
+- [ ] Setting a contact's picture (`SetContactPhoto`?), if the HMI wants
+      it (the camera, or from a phone call).
 - [ ] Contact groups (`KContacts::ContactGroup`): ignored for now.
-- [ ] `writes_test` `deleteWholeSeries` failed once in ~5 runs: right
-      after a delete, `ListEvents` can still show the event (the calendar
-      cache updates from Akonadi's notice, a moment later). The HMI
-      re-queries on the change notice, so it only lingers briefly; the
-      bridge could drop deleted items from its cache when the delete job
-      finishes (read your own writes).
-- [ ] Creating and editing contacts (e.g. "save this caller"), if wanted.
+- [x] `writes_test` `deleteWholeSeries` failed once in ~5 runs: a late
+      notification (about the previous change) brought the deleted series
+      back into the calendar cache until Akonadi reported the removal. The
+      cache now ignores items the bridge deleted until then; the test
+      replays such a notification (fails without the fix).
 - [ ] Photos given as URLs (Google): not downloaded yet.
 
 ## Phase 11: e39-rpi UI for mail and contacts

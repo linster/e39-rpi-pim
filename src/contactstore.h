@@ -63,6 +63,16 @@ public:
         return m_numbers;
     }
 
+    // Writing (after load()). done gets the contact as stored, or an error:
+    // FAILED_PRECONDITION (read-only), ABORTED (revision), NOT_FOUND,
+    // INVALID_ARGUMENT (contacts::applyFields). The cache sees the change
+    // right away (read your own writes).
+    using WriteDone = std::function<void(grpc::Status, v1::Contact)>;
+    void create(qint64 addressBookId, const v1::ContactFields &fields, WriteDone done);
+    // revision 0: don't check; fields empty: all.
+    void update(qint64 itemId, qint64 revision, const v1::ContactFields &fields, const QStringList &paths, WriteDone done);
+    void remove(qint64 itemId, qint64 revision, std::function<void(grpc::Status)> done);
+
 Q_SIGNALS:
     void addressBooksChanged();
     void contactsChanged(qint64 addressBookId);
@@ -74,6 +84,9 @@ private:
     void watchIfContactAccount(const Akonadi::AgentInstance &instance);
     void store(const Akonadi::Item &item, qint64 addressBookId);
     void forget(qint64 itemId);
+    // Fetches the item fresh (payload, revision) and checks it can be
+    // written: done(OK, item, address book) or an error.
+    void fetchWritable(qint64 itemId, qint64 revision, std::function<void(grpc::Status, Akonadi::Item, qint64)> done);
     void updateCounts();
 
     phone::Numbers m_numbers;
@@ -85,6 +98,9 @@ private:
     // numbers written without country or area code).
     QHash<QString, QSet<qint64>> m_byE164;
     QHash<QString, QSet<qint64>> m_byTail;
+    // The bridge's own deletes not reported yet (item ID -> when, ms):
+    // notifications about them are stale.
+    QHash<qint64, qint64> m_deleted;
     QList<qint64> m_sorted;
     bool m_sortedDirty = true;
 

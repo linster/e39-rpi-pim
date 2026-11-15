@@ -116,7 +116,7 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
 | `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
 | `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `GetMessageHtml` (plus the HTML body, for a web view), `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
-| `contacts.proto` | `ContactService` | `ListAddressBooks`, `ListContacts` (sorted, paged), `GetContact`, `SearchContacts`, `FindByPhoneNumber` (caller names), `GetContactPhoto`, `WatchContacts` (stream). See "Contacts" below. |
+| `contacts.proto` | `ContactService` | `ListAddressBooks`, `ListContacts` (sorted, paged), `GetContact`, `SearchContacts`, `FindByPhoneNumber` (caller names), `GetContactPhoto`, `CreateContact`, `UpdateContact`, `DeleteContact`, `WatchContacts` (stream). See "Contacts" below. |
 | `common.proto` | | `Date`; ID and error conventions. |
 
 ### Events
@@ -246,7 +246,7 @@ Akonadi. Mail accounts (IMAP + SMTP) are set up through `AccountService`
 ## Contacts
 
 `ContactService` (`contacts.proto`; phase 10) serves the contacts of the
-accounts the bridge already has, read-only:
+accounts the bridge already has, and creates, edits and deletes them:
 
 - **Where they come from:** CalDAV accounts' address books (CardDAV, found
   from the same URL: `AddCalDavAccount` with `contacts`, or
@@ -270,6 +270,15 @@ accounts the bridge already has, read-only:
 - **Photos** (`GetContactPhoto`): pictures stored in the contact, scaled
   down in the bridge and sent as JPEG; pictures given only as a URL aren't
   downloaded.
+- **Writing** (`CreateContact`, `UpdateContact`, `DeleteContact`): the
+  account's resource sends the change to its server at its next sync.
+  Edits change the stored contact in place, only the fields named in the
+  update mask, so what the API doesn't cover (pictures, custom fields, a
+  Google contact's own data) is kept. Revisions (Akonadi's + 1, so 0 can
+  mean "don't check") guard against overwriting a change made meanwhile
+  (ABORTED). The bridge's cache sees its own writes at once, and ignores
+  late notifications about contacts it deleted (as the calendar cache
+  does).
 - **Turning CardDAV off** restarts the DAV resource instead of
   reconfiguring it (it keeps removed URLs, AKONADI_BUGS.md).
 
@@ -709,8 +718,10 @@ user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
 - `tests/contactservice_test.cpp` (`akonadi-sqlite-contactservice_test`):
   a vCard file resource with that file: address books, pages, details,
   search, caller lookup (exact, weak, none), photos (scaled), change
-  notices. `tests/accounts_test.cpp` `calDavContacts`: CardDAV against
-  Radicale, turned on and off.
+  notices; creating, editing (only the masked fields; the picture kept;
+  stale revisions refused), deleting, a read-only address book.
+  `tests/accounts_test.cpp` `calDavContacts`: CardDAV against Radicale,
+  turned on and off, a contact made in the car reaching the server.
 - `tests/maildiscovery_test.cpp`: autoconfig files (ISPDB format):
   password vs. OAuth2 servers, placeholders, incomplete files.
 - `tests/mailaccounts_test.cpp` (`akonadi-sqlite-mailaccounts_test`): mail

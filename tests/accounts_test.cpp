@@ -123,6 +123,20 @@ public:
         return result;
     }
 
+    // The contacts stored in contacts1 (vCard text of each).
+    QStringList contactFiles() const
+    {
+        QStringList result;
+        QDirIterator it(storage() + QStringLiteral("/collection-root/test/contacts1"), {QStringLiteral("*.vcf")}, QDir::Files);
+        while (it.hasNext()) {
+            QFile f(it.next());
+            if (f.open(QIODevice::ReadOnly)) {
+                result << QString::fromUtf8(f.readAll());
+            }
+        }
+        return result;
+    }
+
     // HTTP status of `verb` on `path`, as the test user; 0 if no answer.
     int request(const QByteArray &verb, const QString &path, const QByteArray &body = {}, const QByteArray &contentType = {})
     {
@@ -504,6 +518,16 @@ private Q_SLOTS:
         QCOMPARE(found.matches_size(), 1);
         QCOMPARE(found.matches(0).contact().display_name(), "Anna Server");
         QCOMPARE(found.matches(0).contact().address_book_id(), bookOf(m_davId)->id());
+
+        // A contact made in the car reaches the server.
+        v1::CreateContactRequest create;
+        create.set_address_book_id(bookOf(m_davId)->id());
+        create.mutable_contact()->set_given_name("Bea");
+        create.mutable_contact()->set_family_name("Bridge");
+        create.mutable_contact()->add_phones()->set_number("+1 780 555 0162");
+        const auto [created, bea] = call(m_bridge.contacts.get(), &Contacts::CreateContact, create);
+        QVERIFY2(created.ok(), created.error_message().c_str());
+        QTRY_VERIFY_WITH_TIMEOUT(m_radicale.contactFiles().join(QString()).contains(QLatin1StringView("Bridge")), SyncTimeoutMs);
 
         // Off again: gone from the car (the server keeps it).
         request.set_enabled(false);
