@@ -287,18 +287,21 @@ Known issues / later:
 Handover for the Yocto side: [`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md)
 (what the container needs, the layer, how to build and test, pitfalls).
 
-- [x] Yocto layer `meta-e39rpi-pim` (e39-rpi-yocto, branch
-      `claude-pim-integration`): podman from meta-virtualization, the image
-      from an OCI archive loaded on first boot, `e39pim.timer`/`.service`
-      (host network, `--tz`, the volume, journald, clean stop, CPU/IO
-      weights, memory limits). Built and tested in qemux86-64 with an
-      x86-64 image (2026-11-13).
-- [ ] Build the arm64 image (`scripts/build-container.sh --platform
-      linux/arm64`): qemu-user-static + binfmt are on the laptop now and
-      work; not built yet.
-- [ ] qemuarm64 and the Pi with the arm64 image (YOCTO_PACKAGING.md
-      "Testing" has the list): load time, first-boot order, the HMI
-      connecting, a mail account.
+- [x] Yocto layer `meta-e39rpi-pim` (e39-rpi-yocto `main`, #7): podman
+      from meta-virtualization, the image from an OCI archive loaded on
+      first boot, `e39pim.timer`/`.service` (host network, `--tz`, the
+      volume, journald, clean stop, CPU/IO weights, memory limits).
+      Built and tested in qemux86-64 with an x86-64 image (2026-11-13).
+- [x] Build the arm64 image (`scripts/build-container.sh --platform
+      linux/arm64`; README "Packaging"): `5e00b54` (2026-11-14) and
+      `d2a75f9` (2026-11-16, e39-rpi-yocto #13), about an hour each.
+- [x] qemuarm64 with the arm64 image (e39-rpi-yocto #7, #13): loaded in
+      12–14 min, first-boot notification in the HMI, the bridge up, the HMI
+      connected, the container in its own user namespace (e39pim, not hmi),
+      152 MB idle without accounts, clean stop.
+- [ ] The Pi with the arm64 image (YOCTO_PACKAGING.md "Testing" has the
+      list): load time from the SD card, first-boot order, a real account
+      (mail, CalDAV, a Google login on a phone).
 - [ ] Measure RAM (idle, during a first sync, with 1 and 2 accounts, mail
       accounts too) and CPU (startup, first sync, idle, a week query), as
       in the Yocto README's "Memory usage". Replace the estimates in this
