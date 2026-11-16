@@ -1,5 +1,14 @@
 # Packaging the PIM bridge for e39-rpi-yocto
 
+> **Status, 2026-11-16:** done in qemuarm64 and merged into e39-rpi-yocto
+> `main` (#7, #13); the Pi is next (TODO phase 6). Some things below have
+> changed since this was written: the container runs as its own host user
+> `e39pim` (uid mapping), the archive is a plain `.oci.tar`, the image load
+> no longer holds up the boot and tells the HMI how long it takes, and its
+> record moved to `/var/lib/containers/e39pim-image`. The layer's README
+> (`layers/meta-e39rpi-pim/README.md`) and this repo's README ("Packaging")
+> are current.
+
 A handover for phase 6 (TODO.md): getting the bridge onto the Pi through
 the Yocto build. What the container needs from the device, what the Yocto
 layer (`meta-e39rpi-pim`) does and where it stands, how to build and test
