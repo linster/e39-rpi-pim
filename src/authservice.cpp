@@ -8,6 +8,8 @@
 #include <QLoggingCategory>
 #include <QUrlQuery>
 
+#include <algorithm>
+
 Q_LOGGING_CATEGORY(lcAuth, "e39pim.auth")
 
 namespace e39pim {
@@ -51,10 +53,14 @@ AuthService::~AuthService()
     QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
 }
 
-int AuthService::expectPage(const QString &accountId, const QString &title, std::function<void(QString)> opened, Cancel cancel)
+int AuthService::expectPage(const QString &accountId,
+                            const QString &title,
+                            std::function<void(QString)> opened,
+                            Cancel cancel,
+                            const QString &expectedHost)
 {
     const int handle = m_nextHandle++;
-    m_expected.push_back({handle, accountId, title, std::move(opened), std::move(cancel)});
+    m_expected.push_back({handle, accountId, title, expectedHost.toLower(), std::move(opened), std::move(cancel)});
     return handle;
 }
 
@@ -67,6 +73,16 @@ void AuthService::forgetPage(int handle)
 
 void AuthService::openUrl(const QUrl &url)
 {
+    showUrl(url, true);
+}
+
+void AuthService::openExternalUrl(const QUrl &url)
+{
+    showUrl(url, false);
+}
+
+void AuthService::showUrl(const QUrl &url, bool matchExpected)
+{
     if (url.scheme() != QLatin1StringView("http") && url.scheme() != QLatin1StringView("https")) {
         qCWarning(lcAuth) << "Not showing" << url.scheme() << "URL";
         return;
@@ -76,14 +92,21 @@ void AuthService::openUrl(const QUrl &url)
     open.request.set_url(url.toString(QUrl::FullyEncoded).toStdString());
     open.request.set_redirect_prefix(redirectPrefix(url).toStdString());
     std::function<void(QString)> opened;
-    if (!m_expected.empty()) {
-        Expected expected = std::move(m_expected.front());
-        m_expected.pop_front();
-        open.request.set_account_id(expected.accountId.toStdString());
-        open.request.set_title(expected.title.toStdString());
-        open.cancel = std::move(expected.cancel);
-        opened = std::move(expected.opened);
-    } else {
+    if (matchExpected) {
+        const QString host = url.host().toLower();
+        const auto match = std::find_if(m_expected.begin(), m_expected.end(), [&host](const Expected &e) {
+            return e.expectedHost.isEmpty() || e.expectedHost == host;
+        });
+        if (match != m_expected.end()) {
+            Expected expected = std::move(*match);
+            m_expected.erase(match);
+            open.request.set_account_id(expected.accountId.toStdString());
+            open.request.set_title(expected.title.toStdString());
+            open.cancel = std::move(expected.cancel);
+            opened = std::move(expected.opened);
+        }
+    }
+    if (open.request.title().empty()) {
         open.request.set_title(QStringLiteral("Web page: %1").arg(url.host()).toStdString());
     }
     const QString id = QString::fromStdString(open.request.id());
@@ -175,7 +198,7 @@ AuthRequestsDBus::AuthRequestsDBus(AuthService *service)
 
 void AuthRequestsDBus::OpenUrl(const QString &url)
 {
-    m_service->openUrl(QUrl(url));
+    m_service->openExternalUrl(QUrl(url));
 }
 
 } // namespace e39pim

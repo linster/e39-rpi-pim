@@ -5,6 +5,7 @@
 
 #include <array>
 #include <charconv>
+#include <limits>
 
 namespace e39pim {
 
@@ -72,7 +73,14 @@ void setDate(v1::Date *out, const QDate &date)
 
 QDateTime fromTimestamp(const google::protobuf::Timestamp &timestamp)
 {
-    return QDateTime::fromMSecsSinceEpoch(timestamp.seconds() * 1000 + timestamp.nanos() / 1000000, QTimeZone::UTC);
+    constexpr qint64 MaxSeconds = std::numeric_limits<qint64>::max() / 1000 - 1;
+    constexpr qint64 MinSeconds = std::numeric_limits<qint64>::min() / 1000 + 1;
+    const qint64 secs = timestamp.seconds();
+    const int32_t nanos = timestamp.nanos();
+    if (secs > MaxSeconds || secs < MinSeconds || nanos < 0 || nanos >= 1000000000) {
+        return {};
+    }
+    return QDateTime::fromMSecsSinceEpoch(secs * 1000 + nanos / 1000000, QTimeZone::UTC);
 }
 
 uint32_t toArgb(const QColor &color)

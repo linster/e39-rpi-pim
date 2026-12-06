@@ -121,6 +121,8 @@ private:
         qint64 forwarded = -1;
     };
     QHash<QString, AfterSend> m_afterSend;
+    bool m_creatingDispatcher = false;
+    std::vector<std::function<void(grpc::Status)>> m_dispatcherWaiters;
 };
 
 } // namespace e39pim

@@ -78,6 +78,9 @@ grpc::Status applyTimes(const v1::Event &in, const KCalendarCore::Event::Ptr &ev
     }
     const QDateTime start = fromTimestamp(in.start()).toTimeZone(*zone);
     const QDateTime end = fromTimestamp(in.end()).toTimeZone(*zone);
+    if (!start.isValid() || !end.isValid()) {
+        return invalidArgument(QStringLiteral("invalid start or end timestamp"));
+    }
     if (start >= end) {
         return invalidArgument(QStringLiteral("start must be before end"));
     }
@@ -244,8 +247,12 @@ grpc::Status applyTodo(const v1::Todo &in, const TodoFields &fields, const KCale
             todo->setAllDay(true);
             todo->setDtDue(allDayDateTime(date), true);
         } else if (in.has_due()) {
+            const QDateTime due = fromTimestamp(in.due()).toTimeZone(defaultZone);
+            if (!due.isValid()) {
+                return invalidArgument(QStringLiteral("invalid due timestamp"));
+            }
             todo->setAllDay(false);
-            todo->setDtDue(fromTimestamp(in.due()).toTimeZone(defaultZone), true);
+            todo->setDtDue(due, true);
         } else {
             todo->setDtDue(QDateTime(), true);
         }

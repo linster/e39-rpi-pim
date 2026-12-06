@@ -143,6 +143,17 @@ bool sameOrigin(const QUrl &a, const QUrl &b)
         && effectivePort(a) == effectivePort(b);
 }
 
+QString googleAccountEmail(const Akonadi::AgentInstance &instance)
+{
+    if (const QString file = resourceConfigFile(instance.identifier()); !file.isEmpty()) {
+        const QString email = KConfig(file, KConfig::SimpleConfig).group(QStringLiteral("General")).readEntry("Account", QString());
+        if (!email.isEmpty()) {
+            return email;
+        }
+    }
+    return resourceSetting(instance, QStringLiteral("account")).toString();
+}
+
 } // namespace
 
 AccountService::AccountService(GoogleLogins &googleLogins, QObject *parent)
@@ -398,6 +409,9 @@ void AccountService::addCalDavAccount(const v1::AddCalDavAccountRequest *request
         auto storePassword = [password](const Akonadi::AgentInstance &instance, std::function<void(grpc::Status)> done) {
             secrets::writeText(secrets::DavService, secrets::davPasswordKey(instance.identifier()), password, std::move(done));
         };
+        auto cleanupPassword = [](const QString &resourceId) {
+            secrets::remove(secrets::DavService, secrets::davPasswordKey(resourceId));
+        };
         createResource(
             QLatin1StringView(DavAgentType),
             name,
@@ -412,7 +426,8 @@ void AccountService::addCalDavAccount(const v1::AddCalDavAccountRequest *request
                 }
                 call.finish(status);
             },
-            storePassword);
+            storePassword,
+            cleanupPassword);
     });
 }
 
@@ -575,6 +590,9 @@ void AccountService::createMailAccount(const v1::AddMailAccountRequest *request,
                 auto storePassword = [password](const Akonadi::AgentInstance &instance, std::function<void(grpc::Status)> done) {
                     secrets::writeText(mailaccounts::ImapSecretService, instance.identifier(), password, std::move(done));
                 };
+                auto cleanupPassword = [](const QString &resourceId) {
+                    secrets::remove(mailaccounts::ImapSecretService, resourceId);
+                };
                 createResource(
                     QLatin1StringView(mailaccounts::ImapAgentType),
                     name,
@@ -583,6 +601,7 @@ void AccountService::createMailAccount(const v1::AddMailAccountRequest *request,
                         if (status.ok()) {
                             status = mailaccounts::handOverImapPassword(instance, password);
                             if (!status.ok()) {
+                                secrets::remove(mailaccounts::ImapSecretService, instance.identifier());
                                 Akonadi::AgentManager::self()->removeInstance(instance);
                             }
                         }
@@ -600,7 +619,8 @@ void AccountService::createMailAccount(const v1::AddMailAccountRequest *request,
                         response->set_sender_name(senderName.toStdString());
                         call.finish();
                     },
-                    storePassword);
+                    storePassword,
+                    cleanupPassword);
             });
         });
     });
@@ -716,7 +736,7 @@ void AccountService::removeAccount(const Akonadi::AgentInstance &instance, Unary
     } else if (isGoogle(instance)) {
         m_googleLogins.cancelLogin(id, QStringLiteral("The account was removed"));
         service = secrets::GoogleService;
-        key = resourceSetting(instance, QStringLiteral("account")).toString();
+        key = googleAccountEmail(instance);
     } else if (instance.type().identifier() == QLatin1StringView(mailaccounts::ImapAgentType)) {
         service = mailaccounts::ImapSecretService;
         key = id;

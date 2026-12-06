@@ -869,9 +869,13 @@ void MailService::queueMessage(const v1::SendMessageRequest *request,
 
 void MailService::ensureDispatcher(std::function<void(grpc::Status)> done)
 {
+    if (m_creatingDispatcher) {
+        m_dispatcherWaiters.push_back(std::move(done));
+        return;
+    }
     // Sends what's in the outbox. One instance; Akonadi's first-run setup
     // would create it, which the image leaves out.
-    whenAgentManagerReady([this, done = std::move(done)](grpc::Status status) {
+    whenAgentManagerReady([this, done = std::move(done)](grpc::Status status) mutable {
         if (!status.ok()) {
             done(status);
             return;
@@ -883,17 +887,28 @@ void MailService::ensureDispatcher(std::function<void(grpc::Status)> done)
                 return;
             }
         }
+        if (m_creatingDispatcher) {
+            m_dispatcherWaiters.push_back(std::move(done));
+            return;
+        }
         const auto type = Akonadi::AgentManager::self()->type(QLatin1StringView(DispatcherAgentType));
         if (!type.isValid()) {
             done(failedPrecondition(QStringLiteral("The mail dispatcher isn't installed")));
             return;
         }
+        m_creatingDispatcher = true;
+        m_dispatcherWaiters.push_back(std::move(done));
         auto *job = new Akonadi::AgentInstanceCreateJob(type, this);
-        connect(job, &KJob::result, this, [job, done] {
+        connect(job, &KJob::result, this, [this, job] {
+            m_creatingDispatcher = false;
             if (!job->error()) {
                 qCInfo(lcMail) << "Created" << job->instance().identifier();
             }
-            done(jobStatus(job));
+            const auto result = jobStatus(job);
+            auto waiters = std::exchange(m_dispatcherWaiters, {});
+            for (auto &waiter : waiters) {
+                waiter(result);
+            }
         });
         job->start();
     });

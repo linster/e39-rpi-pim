@@ -105,8 +105,17 @@ QString domainOf(const QString &email)
         return {};
     }
     const QString domain = trimmed.mid(at + 1).toLower();
-    if (!domain.contains(u'.') && domain != QLatin1StringView("localhost")) {
+    if (domain == QLatin1StringView("localhost")) {
+        return domain;
+    }
+    if (!domain.contains(u'.') || domain.startsWith(u'.') || domain.endsWith(u'.') || domain.contains(QLatin1StringView(".."))) {
         return {};
+    }
+    for (const QChar c : domain) {
+        const bool ok = (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'-' || c == u'.';
+        if (!ok) {
+            return {};
+        }
     }
     return domain;
 }
@@ -319,9 +328,9 @@ void lookupSrv(const std::shared_ptr<Run> &run, const QString &service, v1::Mail
         std::sort(records.begin(), records.end(), [](const QDnsServiceRecord &a, const QDnsServiceRecord &b) {
             return a.priority() < b.priority();
         });
-        // Target "." = not offered (RFC 6186).
+        // Target "." or port 0 = not offered (RFC 6186).
         if (lookup->error() == QDnsLookup::NoError && !records.isEmpty() && !records.first().target().isEmpty()
-            && records.first().target() != QLatin1StringView(".")) {
+            && records.first().target() != QLatin1StringView(".") && records.first().port() > 0) {
             QString host = records.first().target();
             if (host.endsWith(u'.')) {
                 host.chop(1);

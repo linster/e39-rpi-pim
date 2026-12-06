@@ -20,12 +20,21 @@ using ResourceDone = std::function<void(grpc::Status, Akonadi::AgentInstance)>;
 // password, which needs the instance's ID); calls the function it's given
 // when done.
 using ResourcePrepare = std::function<void(const Akonadi::AgentInstance &, std::function<void(grpc::Status)>)>;
+// Runs if configuring fails after `prepare` succeeded (e.g. removing the
+// password that `prepare` wrote so it isn't orphaned in the keyring).
+using ResourceCleanup = std::function<void(const QString &resourceId)>;
 
 // Creates an instance of agent type `type` (e.g. "akonadi_ical_resource")
 // named `name`, runs `prepare` if given, applies `settings` (setting name ->
 // value, e.g. {"Path", "/data/x.ics"}), then calls done. On failure after
-// the instance was created, it's removed again.
-void createResource(const QString &type, const QString &name, const QVariantMap &settings, ResourceDone done, ResourcePrepare prepare = {});
+// the instance was created, it's removed again (and `cleanup` runs if
+// `prepare` ran).
+void createResource(const QString &type,
+                    const QString &name,
+                    const QVariantMap &settings,
+                    ResourceDone done,
+                    ResourcePrepare prepare = {},
+                    ResourceCleanup cleanup = {});
 
 // Applies settings to an existing resource, saves them and makes it reload
 // them.

@@ -117,6 +117,32 @@ private Q_SLOTS:
         QCOMPARE(out.attachments(0).filename(), "Parts order.eml");
     }
 
+    void mixedHtmlBodyWithPlainFooter()
+    {
+        auto m = std::make_shared<KMime::Message>();
+        m->setContent(QByteArrayLiteral(
+            "From: List <list@example.com>\n"
+            "Subject: HTML with footer\n"
+            "MIME-Version: 1.0\n"
+            "Content-Type: multipart/mixed; boundary=\"mix\"\n"
+            "\n"
+            "--mix\n"
+            "Content-Type: text/html; charset=utf-8\n"
+            "\n"
+            "<p>Important <b>meeting</b> tomorrow.</p>\n"
+            "--mix\n"
+            "Content-Type: text/plain; charset=utf-8\n"
+            "\n"
+            "-- \n"
+            "To unsubscribe click here.\n"
+            "--mix--\n"));
+        m->parse();
+        const auto text = mailtext::bodyText(*m);
+        QVERIFY(text.wasHtml);
+        QVERIFY2(text.text.contains(QLatin1StringView("Important meeting tomorrow.")), qPrintable(text.text));
+        QVERIFY2(!text.text.contains(QLatin1StringView("unsubscribe")), qPrintable(text.text));
+    }
+
     void addresses()
     {
         KMime::Types::Mailbox mailbox;
