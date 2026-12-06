@@ -1,7 +1,7 @@
 # e39-rpi-pim
 
 Akonadi → gRPC bridge for the e39-rpi HMI. It gives the HMI (Kotlin +
-Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
+Compose, [`e39-rpi`](https://github.com/linster/e39-rpi)) calendars, events and to-dos from
 [Akonadi](https://userbase.kde.org/Akonadi), KDE's PIM storage service, so that
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
@@ -408,8 +408,21 @@ the resource (resources cache passwords).
        comma-separated) (`resources/google-groupware/googlesettings.cpp`).
     5. It sets the resource's `Account` (the e-mail) over D-Bus
        (`/Settings`), restarts the resource, and sends `AuthFinished`.
-  - The client ID/secret, scopes and storage format are kdepim-runtime
-    internals copied into the bridge; tests check them, and they're part of
+  - **Why KDE's Google OAuth client ID/secret are in `src/googlelogin.h`**:
+    `GoogleLogins::ClientId` and `GoogleLogins::ClientSecret` are copied
+    verbatim from KDE's public `kdepim-runtime` source
+    (`resources/google-groupware/googlesettings.cpp`), along with the scopes
+    and QtKeychain binary format. Google OAuth 2.0 treats installed/desktop
+    app client secrets as public identifiers (not confidential secrets), and
+    Google binds every refresh token to the `client_id` that issued it:
+    because `akonadi_google_resource` refreshes expired access tokens itself
+    using the credentials compiled into it, the bridge's `AuthJob` **must**
+    use those exact same credentials (unless you also rebuild
+    `kdepim-runtime` with your own Google Cloud OAuth app, in which case set
+    `E39PIM_GOOGLE_CLIENT_ID` and `E39PIM_GOOGLE_CLIENT_SECRET`). Expect
+    automated secret scanners (such as GitHub Secret Scanning) to flag
+    `ClientSecret`—it is KDE's public desktop client credential, not a
+    private key or user token. Tests check these values, and they're part of
     the KDE upgrade routine (TODO "Later").
   - As a fallback, `xdg-open` in the container is a shim that sends any URL
     a resource opens to the bridge (`AuthRequest` without an account), so
@@ -610,7 +623,7 @@ bridge and the HMI wouldn't change, only how they're shipped.
 ## Resource estimates (Raspberry Pi 4)
 
 Estimates until TODO phase 6 measures on the Pi. Measure the same way as the
-HMI (`~/e39-rpi-yocto/README.md`, "Memory usage").
+HMI (`e39-rpi-yocto`'s `README.md`, "Memory usage").
 
 **Measured in qemuarm64** (2026-11-14, arm64 image `5e00b54`, idle, no
 accounts): the container's cgroup (`e39pim.service`) used 152 MB, of which
@@ -865,6 +878,29 @@ multi-user host or a network-facing server:
   accounts over untrusted networks. The CalDAV login check only follows
   same-origin redirects so `Authorization` headers aren't forwarded off-host.
 
+- **Google OAuth client credentials**: `src/googlelogin.h` embeds KDE PIM's
+  public desktop OAuth `ClientId` and `ClientSecret` (from upstream
+  `kdepim-runtime`) so tokens obtained by the bridge can be refreshed by
+  `akonadi_google_resource`. These are public installed-app credentials, not
+  private keys or user tokens (see "Accounts and OAuth" above; overridable
+  via `E39PIM_GOOGLE_CLIENT_ID` / `E39PIM_GOOGLE_CLIENT_SECRET`).
+
 ## License
 
-MPL 2.0, see [`LICENSE`](LICENSE).
+This repository's source code is licensed under the Mozilla Public License
+2.0 — see [`LICENSE`](LICENSE).
+
+### Third-party libraries and container patches
+
+- The bridge links Qt 6, KDE Frameworks 6, KDE PIM / Akonadi, QtKeychain,
+  gRPC, protobuf, and libphonenumber (MPL-2.0 Section 3.3 is compatible with
+  LGPLv2.1+/GPLv2+ secondary licenses, BSD, and Apache-2.0).
+- `container/patches/` contains patches applied during container builds to
+  two KDE libraries licensed under **LGPL-2.0-or-later** (`kcalendarcore` and
+  `kimap`; see "Patched libraries" above and [`AKONADI_BUGS.md`](AKONADI_BUGS.md)).
+  If you redistribute built container images publicly (e.g. via GitHub
+  Releases or a container registry), keeping these patches and the
+  `container/Containerfile` build recipe publicly available alongside the
+  image covers the corresponding-source requirements for those patched
+  libraries. Both patches are candidates to submit upstream to KDE once
+  verified against upstream `master`.

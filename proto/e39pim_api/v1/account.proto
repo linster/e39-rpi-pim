@@ -216,7 +216,7 @@ message DiscoverMailSettingsResponse {
 message AddMailAccountRequest {
   string email = 1;
   string password = 2;
-  // The sender's name in sent mail ("Stefan Linster").
+  // The sender's name in sent mail ("Jane Doe").
   string sender_name = 3;
   // Shown in the HMI; empty = the e-mail address.
   string name = 4;

@@ -5,12 +5,10 @@ Phases are in order; each ends with something that runs.
 
 Repos:
 
-- **this repo** (`~/e39-rpi-pim`): API, bridge, container.
-- **HMI** (`~/BMW/e39-rpi`): Kotlin client, repos behind the calendar
-  screens, browser for OAuth.
-- **Yocto** (`~/e39-rpi-yocto`): `meta-e39rpi-pim`. **Read-only for now**:
-  another agent is working in it. Don't change it until Stefan says so;
-  collect the needed changes in phase 5 instead.
+- **this repo** (`e39-rpi-pim`): API, bridge, container.
+- **HMI** (`e39-rpi`): Kotlin client, repos behind the calendar
+  screens, OAuth phone login.
+- **Yocto** (`e39-rpi-yocto`): `meta-e39rpi-pim`.
 
 ## Phase 0: decisions and API (done 2026-11-12)
 
@@ -117,10 +115,10 @@ Notes for later:
 - The production systemd unit needs `--tz local` too (phase 6), so
   `recurrence_text` and "the bridge's zone" are the Pi's.
 
-## Phase 3: HMI reads real data (`~/BMW/e39-rpi`)
+## Phase 3: HMI reads real data (`e39-rpi`)
 
-Branch `pim-calendar` (from `map-tile-source`, which has the gRPC client
-setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
+Originally developed on branch `pim-calendar` (from `map-tile-source`, which
+has the gRPC client setup).
 
 - [x] `makePimProtos.sh` (copy of `makeMapsProtos.sh`); generated code in
       `composeApp/src/desktopMain/java/ca/stefanm/e39pim/v1/`.
@@ -157,9 +155,9 @@ setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
 
 Notes:
 
-- Gradle on this laptop: the default JDK (25.0.4.1) has a four-part version
-  that Gradle 8.9 / Kotlin can't parse; use the project's JDK:
-  `JAVA_HOME=~/.jdks/corretto-22.0.2 ./gradlew ...`.
+- Gradle / JDK: JDK 25's four-part version string isn't parsed by
+  Gradle 8.9 / Kotlin; use JDK 22 (e.g. Corretto 22) when running
+  `./gradlew`.
 - `EventSplitter.splitToMultipleEvents` builds the next day with
   `startTime.day + 1`, which breaks at the end of a month (not changed).
 
