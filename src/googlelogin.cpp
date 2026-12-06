@@ -81,7 +81,8 @@ void GoogleLogins::startLogin(const Akonadi::AgentInstance &instance, const QStr
             if (weak.lock() && m_logins.value(id) == weak.lock()) {
                 cancelLogin(id, QStringLiteral("Cancelled"));
             }
-        });
+        },
+        QStringLiteral("accounts.google.com"));
 
     login->timeout = std::make_unique<QTimer>();
     login->timeout->setSingleShot(true);
@@ -160,7 +161,9 @@ void GoogleLogins::completeLogin(const QString &accountId, const KGAPI2::Account
         }
         QStringList calendars;
         for (const auto &object : static_cast<KGAPI2::FetchJob *>(job)->items()) {
-            calendars << object.dynamicCast<KGAPI2::Calendar>()->uid();
+            if (const auto cal = object.dynamicCast<KGAPI2::Calendar>()) {
+                calendars << cal->uid();
+            }
         }
 
         auto *taskListJob = new KGAPI2::TaskListFetchJob(account, this);
@@ -176,7 +179,9 @@ void GoogleLogins::completeLogin(const QString &accountId, const KGAPI2::Account
             }
             QStringList taskLists;
             for (const auto &object : static_cast<KGAPI2::FetchJob *>(job)->items()) {
-                taskLists << object.dynamicCast<KGAPI2::TaskList>()->uid();
+                if (const auto list = object.dynamicCast<KGAPI2::TaskList>()) {
+                    taskLists << list->uid();
+                }
             }
             const auto login = m_logins.value(accountId);
             login->job = nullptr;

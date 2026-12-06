@@ -318,6 +318,10 @@ grpc::ServerUnaryReactor *ContactService::DeleteContact(grpc::CallbackServerCont
                                                         google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (request->revision() < 0) {
+            call.finish(invalidArgument(QStringLiteral("revision can't be negative")));
+            return;
+        }
         whenLoaded(call, [this, request, call] {
             const auto id = fromApiId(request->contact_id());
             if (!id || !m_store.contact(*id)) {

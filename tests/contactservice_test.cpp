@@ -348,6 +348,8 @@ private Q_SLOTS:
 
         v1::DeleteContactRequest request;
         request.set_contact_id(id);
+        request.set_revision(-1);
+        QCOMPARE(call(m_bridge.contacts.get(), &Contacts::DeleteContact, request).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
         request.set_revision(dana.summary().revision() + 1);
         QCOMPARE(call(m_bridge.contacts.get(), &Contacts::DeleteContact, request).first.error_code(), grpc::StatusCode::ABORTED);
         request.set_revision(dana.summary().revision());

@@ -303,7 +303,13 @@ void ContactStore::store(const Akonadi::Item &item, qint64 addressBookId)
     for (const auto &p : entry.contact.phones()) {
         const QString number = QString::fromStdString(p.number());
         if (!p.e164().empty()) {
-            m_byE164[QString::fromStdString(p.e164())].insert(item.id());
+            const QString e164 = QString::fromStdString(p.e164());
+            m_byE164[e164].insert(item.id());
+            // Index E.164 tail too: strips trailing extensions ("ext. 42")
+            // that would shift the raw number's tailKey.
+            if (const QString e164Tail = phone::Numbers::tailKey(e164); e164Tail.size() >= 4) {
+                m_byTail[e164Tail].insert(item.id());
+            }
         }
         if (const QString tail = phone::Numbers::tailKey(number); tail.size() >= 4) {
             m_byTail[tail].insert(item.id());
@@ -319,11 +325,21 @@ void ContactStore::forget(qint64 itemId)
     if (it == m_contacts.cend()) {
         return;
     }
+    auto eraseFrom = [itemId](QHash<QString, QSet<qint64>> &index, const QString &key) {
+        if (const auto bucket = index.find(key); bucket != index.end()) {
+            bucket->remove(itemId);
+            if (bucket->isEmpty()) {
+                index.erase(bucket);
+            }
+        }
+    };
     for (const auto &p : it->contact.phones()) {
         if (!p.e164().empty()) {
-            m_byE164[QString::fromStdString(p.e164())].remove(itemId);
+            const QString e164 = QString::fromStdString(p.e164());
+            eraseFrom(m_byE164, e164);
+            eraseFrom(m_byTail, phone::Numbers::tailKey(e164));
         }
-        m_byTail[phone::Numbers::tailKey(QString::fromStdString(p.number()))].remove(itemId);
+        eraseFrom(m_byTail, phone::Numbers::tailKey(QString::fromStdString(p.number())));
     }
     m_contacts.erase(it);
     m_sortedDirty = true;
@@ -511,11 +527,22 @@ QList<const ContactStore::Entry *> ContactStore::sorted(std::optional<qint64> ad
 QList<v1::PhoneMatch> ContactStore::findByPhoneNumber(const QString &number) const
 {
     QSet<qint64> candidates;
-    if (const QString e164 = m_numbers.e164(number); !e164.isEmpty()) {
+    const QString e164 = m_numbers.e164(number);
+    if (!e164.isEmpty()) {
         candidates.unite(m_byE164.value(e164));
     }
-    if (const QString tail = phone::Numbers::tailKey(number); tail.size() >= 4) {
-        candidates.unite(m_byTail.value(tail));
+    auto addTails = [&](const QString &s) {
+        const QString digits = phone::Numbers::digits(s);
+        // Check 4..7-digit suffixes so short local numbers (e.g. 5- or 6-digit)
+        // match incoming full numbers, and numbers with extensions match too.
+        const qsizetype maxLen = std::min<qsizetype>(7, digits.size());
+        for (qsizetype len = 4; len <= maxLen; ++len) {
+            candidates.unite(m_byTail.value(digits.right(len)));
+        }
+    };
+    addTails(number);
+    if (!e164.isEmpty()) {
+        addTails(e164);
     }
     QList<v1::PhoneMatch> matches;
     for (const qint64 id : std::as_const(candidates)) {

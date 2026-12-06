@@ -233,11 +233,15 @@ void CalendarService::listEvents(const v1::ListEventsRequest *request, v1::ListE
     }
     const QDateTime start = fromTimestamp(request->start());
     const QDateTime end = fromTimestamp(request->end());
+    if (!start.isValid() || !end.isValid()) {
+        call.finish(invalidArgument(QStringLiteral("invalid start or end timestamp")));
+        return;
+    }
     if (start >= end) {
         call.finish(invalidArgument(QStringLiteral("start must be before end")));
         return;
     }
-    if (start.daysTo(end) > MaxRangeDays) {
+    if (start.secsTo(end) > MaxRangeDays * 86400) {
         call.finish(invalidArgument(QStringLiteral("the range is longer than %1 days").arg(MaxRangeDays)));
         return;
     }
@@ -445,9 +449,17 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
         return;
     }
     const QDateTime recurrenceId = oneOccurrence ? fromTimestamp(in.recurrence_id()) : QDateTime();
-    const QTimeZone zone = QTimeZone::systemTimeZone();
+    if (oneOccurrence && !recurrenceId.isValid()) {
+        call.finish(invalidArgument(QStringLiteral("invalid recurrence_id timestamp")));
+        return;
+    }
+    const auto zone = requestZone(request->time_zone());
+    if (!zone) {
+        call.finish(invalidArgument(QStringLiteral("unknown time zone %1").arg(QString::fromStdString(request->time_zone()))));
+        return;
+    }
 
-    m_store.locate(*itemId, QStringLiteral("event"), [this, request, response, call, fields = *fields, rruleNamed, recurrenceId, zone](grpc::Status status, CalendarStore::Located located) mutable {
+    m_store.locate(*itemId, QStringLiteral("event"), [this, request, response, call, fields = *fields, rruleNamed, recurrenceId, zone = *zone](grpc::Status status, CalendarStore::Located located) mutable {
         const v1::Event &in = request->event();
         if (!status.ok()) {
             call.finish(status);
@@ -567,10 +579,18 @@ void CalendarService::deleteEvent(const v1::DeleteEventRequest *request, UnaryCa
         return;
     }
     const QDateTime recurrenceId = request->has_recurrence_id() ? fromTimestamp(request->recurrence_id()) : QDateTime();
+    if (request->has_recurrence_id() && !recurrenceId.isValid()) {
+        call.finish(invalidArgument(QStringLiteral("invalid recurrence_id timestamp")));
+        return;
+    }
     const qint64 revision = request->revision();
-    const QTimeZone zone = QTimeZone::systemTimeZone();
+    const auto zone = requestZone(request->time_zone());
+    if (!zone) {
+        call.finish(invalidArgument(QStringLiteral("unknown time zone %1").arg(QString::fromStdString(request->time_zone()))));
+        return;
+    }
 
-    m_store.locate(*itemId, QStringLiteral("event"), [this, call, recurrenceId, revision, zone](grpc::Status status, CalendarStore::Located located) {
+    m_store.locate(*itemId, QStringLiteral("event"), [this, call, recurrenceId, revision, zone = *zone](grpc::Status status, CalendarStore::Located located) {
         if (!status.ok()) {
             call.finish(status);
             return;

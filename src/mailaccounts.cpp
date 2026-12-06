@@ -75,6 +75,20 @@ KIMAP::LoginJob::AuthenticationMode imapMode(AuthType auth)
     return KIMAP::LoginJob::ClearText;
 }
 
+AuthType smtpAuthFrom(KSmtp::LoginJob::AuthMode mode, AuthType fallback)
+{
+    switch (mode) {
+    case KSmtp::LoginJob::Plain:
+        return AuthType::Plain;
+    case KSmtp::LoginJob::Login:
+        return AuthType::Login;
+    case KSmtp::LoginJob::CramMD5:
+        return AuthType::CramMd5;
+    default:
+        return fallback;
+    }
+}
+
 void tryImap(const v1::MailServer &server, const QString &password, QList<AuthType> modes, std::function<void(grpc::Status, AuthType)> done)
 {
     const AuthType mode = modes.takeFirst();
@@ -104,11 +118,15 @@ void tryImap(const v1::MailServer &server, const QString &password, QList<AuthTy
             return;
         }
         qCInfo(lcMailAccounts) << "IMAP login at" << where(server) << "failed:" << why;
-        // The server's answer first: KIMAP also reports the connection it
-        // closed after a refused login as lost.
+        // The server's answer first: a reply like "NO Account disabled" is a
+        // refused login, not an unsupported auth method (KIMAP reports
+        // unsupported/disabled mechanisms locally without "server replied").
         const bool serverSaidNo = why.contains(QLatin1StringView("server replied"));
-        if (why.contains(QLatin1StringView("not supported")) || why.contains(QLatin1StringView("disabled"))
-            || why.contains(QLatin1StringView("SASL"))) {
+        const bool loginDisabledReply = serverSaidNo && why.contains(QLatin1StringView("LOGINDISABLED"), Qt::CaseInsensitive);
+        const bool localUnsupported = !serverSaidNo
+            && (why.contains(QLatin1StringView("not supported")) || why.contains(QLatin1StringView("disabled"))
+                || why.contains(QLatin1StringView("SASL")));
+        if (localUnsupported || loginDisabledReply) {
             if (modes.isEmpty()) {
                 done(noPasswordLogin(server, why), mode);
             } else {
@@ -130,9 +148,10 @@ void tryImap(const v1::MailServer &server, const QString &password, QList<AuthTy
 
 void checkImapLogin(const v1::MailServer &server, const QString &password, std::function<void(grpc::Status, AuthType)> done)
 {
-    // KIMAP doesn't fall back by itself: PLAIN, then the LOGIN command.
-    QList<AuthType> modes = server.auth() == v1::MAIL_AUTH_METHOD_PASSWORD_ENCRYPTED ? QList<AuthType>{AuthType::CramMd5}
-                                                                                      : QList<AuthType>{AuthType::Plain, AuthType::Clear};
+    // KIMAP doesn't fall back by itself: PLAIN, AUTH=LOGIN, then the LOGIN command.
+    QList<AuthType> modes = server.auth() == v1::MAIL_AUTH_METHOD_PASSWORD_ENCRYPTED
+        ? QList<AuthType>{AuthType::CramMd5}
+        : QList<AuthType>{AuthType::Plain, AuthType::Login, AuthType::Clear};
     tryImap(server, password, modes, std::move(done));
 }
 
@@ -198,7 +217,7 @@ void checkSmtpLogin(const v1::MailServer &server, const QString &password, std::
             job->setPreferedAuthMode(preferred == AuthType::CramMd5 ? KSmtp::LoginJob::CramMD5 : KSmtp::LoginJob::Plain);
             QObject::connect(job, &KJob::result, session, [job, server, preferred, finish] {
                 if (!job->error()) {
-                    finish(grpc::Status::OK, preferred);
+                    finish(grpc::Status::OK, smtpAuthFrom(job->usedAuthMode(), preferred));
                     return;
                 }
                 const QString why = job->errorString();

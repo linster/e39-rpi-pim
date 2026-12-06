@@ -54,6 +54,11 @@ private Q_SLOTS:
         QVERIFY(maildiscovery::domainOf(QStringLiteral("a@")).isEmpty());
         QVERIFY(maildiscovery::domainOf(QStringLiteral("a b@example.com")).isEmpty());
         QVERIFY(maildiscovery::domainOf(QStringLiteral("a@nodot")).isEmpty());
+        QVERIFY(maildiscovery::domainOf(QStringLiteral("a@example.com/../../etc/passwd")).isEmpty());
+        QVERIFY(maildiscovery::domainOf(QStringLiteral("a@example.com?x=1")).isEmpty());
+        QVERIFY(maildiscovery::domainOf(QStringLiteral("a@example.com#frag")).isEmpty());
+        QVERIFY(maildiscovery::domainOf(QStringLiteral("a@.example.com")).isEmpty());
+        QVERIFY(maildiscovery::domainOf(QStringLiteral("a@example..com")).isEmpty());
 
         QCOMPARE(maildiscovery::baseDomain(QStringLiteral("aspmx.l.google.com")), QStringLiteral("google.com"));
         QCOMPARE(maildiscovery::baseDomain(QStringLiteral("in1-smtp.messagingengine.com")), QStringLiteral("messagingengine.com"));

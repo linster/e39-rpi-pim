@@ -48,7 +48,11 @@ public:
     // request's ID. `cancel` runs if the user gives up (CancelAuth); the
     // login must then finish() it. Returns a handle for forgetPage().
     using Cancel = std::function<void()>;
-    int expectPage(const QString &accountId, const QString &title, std::function<void(QString requestId)> opened, Cancel cancel);
+    int expectPage(const QString &accountId,
+                   const QString &title,
+                   std::function<void(QString requestId)> opened,
+                   Cancel cancel,
+                   const QString &expectedHost = {});
     // The login ended before its page was opened.
     void forgetPage(int handle);
     // Ends a request: AuthFinished to the watchers.
@@ -56,14 +60,19 @@ public:
     // Whether a request is open (not finished).
     bool isOpen(const QString &requestId) const;
 
-    // Shows `url` (http/https): see the class comment.
+    // Shows `url` (http/https) opened in-process (QDesktopServices): matched
+    // against expectPage().
     Q_INVOKABLE void openUrl(const QUrl &url);
+    // Shows `url` (http/https) opened by another process (xdg-open on D-Bus):
+    // never paired with an in-process expectPage().
+    void openExternalUrl(const QUrl &url);
 
 private:
     struct Expected {
         int handle;
         QString accountId;
         QString title;
+        QString expectedHost;
         std::function<void(QString)> opened;
         Cancel cancel;
     };
@@ -72,6 +81,7 @@ private:
         Cancel cancel;
     };
 
+    void showUrl(const QUrl &url, bool matchExpected);
     void broadcast(const v1::AuthEvent &event);
 
     std::deque<Expected> m_expected;

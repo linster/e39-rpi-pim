@@ -633,6 +633,8 @@ void MailStore::applyMove(const Akonadi::Item::List &items, qint64 toFolderId)
         return now - entry.value() > KeepTombstoneMs;
     });
     for (const auto &item : items) {
+        // A user-initiated move/delete of an outbox item isn't a send.
+        m_outbox.remove(item.id());
         m_leftFolder.insert({item.parentCollection().id(), item.id()}, now);
         m_leftFolder.remove({toFolderId, item.id()});
         onItemMoved(item, item.parentCollection(), Akonadi::Collection(toFolderId));
@@ -646,6 +648,7 @@ void MailStore::applyRemove(const Akonadi::Item::List &items)
         return now - entry.value() > KeepTombstoneMs;
     });
     for (const auto &item : items) {
+        m_outbox.remove(item.id());
         m_deleted.insert(item.id(), now);
         onItemRemoved(item);
     }
@@ -732,8 +735,12 @@ void MailStore::onItemMoved(const Akonadi::Item &item, const Akonadi::Collection
 {
     qCDebug(lcMail) << "Moved" << item.id() << "from" << from.id() << "to" << to.id();
     if (const auto outbox = m_outbox.find(item.id()); outbox != m_outbox.end() && !isOutbox(to.id())) {
-        // Out of the outbox (into the sent folder): sent.
-        Q_EMIT sent(outbox->messageId, outbox->subject);
+        const Folder *dest = folder(to.id());
+        // Out of the outbox (into the sent folder): sent; moving to trash
+        // is discarding, not sending.
+        if (!dest || dest->proto.role() != v1::MAIL_FOLDER_ROLE_TRASH) {
+            Q_EMIT sent(outbox->messageId, outbox->subject);
+        }
         m_outbox.erase(outbox);
     }
     forget(from.id(), item.id());

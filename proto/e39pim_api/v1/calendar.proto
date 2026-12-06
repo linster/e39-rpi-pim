@@ -213,6 +213,10 @@ message UpdateEventRequest {
   // time_zone from `event`. With a recurrence_id, rrule can't be changed
   // (INVALID_ARGUMENT if named; left out of an empty mask).
   google.protobuf.FieldMask update_mask = 2;
+  // Optional: the client's IANA zone, for resolving recurrence_id of a
+  // floating repeating event (as in ListEventsRequest/GetEventRequest).
+  // Empty = the bridge's zone.
+  string time_zone = 3;
 }
 
 message DeleteEventRequest {
@@ -222,6 +226,9 @@ message DeleteEventRequest {
   // bridge against its copy, which follows Akonadi closely but not
   // atomically: a change arriving in the same instant can be lost.
   int64 revision = 3;
+  // Optional: the client's IANA zone, for resolving recurrence_id of a
+  // floating repeating event. Empty = the bridge's zone.
+  string time_zone = 4;
 }
 
 message WatchChangesRequest {}

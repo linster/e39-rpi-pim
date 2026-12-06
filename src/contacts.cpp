@@ -129,7 +129,9 @@ v1::Contact contactOf(const KContacts::Addressee &a, qint64 itemId, qint64 addre
     summary->set_given_name(a.givenName().simplified().toStdString());
     summary->set_family_name(a.familyName().simplified().toStdString());
     summary->set_organization(a.organization().simplified().toStdString());
-    summary->set_has_photo(!a.photo().isEmpty());
+    // Only embedded pictures can be served by GetContactPhoto (URL photos
+    // aren't downloaded yet).
+    summary->set_has_photo(a.photo().isIntern() && !a.photo().data().isNull());
 
     contact.set_nickname(a.nickName().simplified().toStdString());
     contact.set_title(a.title().simplified().toStdString());
@@ -197,7 +199,12 @@ v1::Contact contactOf(const KContacts::Addressee &a, qint64 itemId, qint64 addre
     }
 
     if (const QDateTime birthday = a.birthday(); birthday.isValid()) {
-        setDate(contact.mutable_birthday(), birthday.date());
+        const QDate d = birthday.date();
+        // KContacts stores year-less birthdays (vCard BDAY:--MMDD) with year -1.
+        auto *out = contact.mutable_birthday();
+        out->set_year(d.year() < 0 ? 0 : d.year());
+        out->set_month(d.month());
+        out->set_day(d.day());
     }
     const auto urls = a.extraUrlList();
     for (const auto &url : urls) {
@@ -372,9 +379,12 @@ QString applyFields(KContacts::Addressee &a, const v1::ContactFields &in, const 
     }
     if (wants("birthday")) {
         if (in.has_birthday()) {
-            const QDate date(in.birthday().year(), in.birthday().month(), in.birthday().day());
-            if (!date.isValid()) {
-                return QStringLiteral("Not a date: %1-%2-%3").arg(in.birthday().year()).arg(in.birthday().month()).arg(in.birthday().day());
+            // Year 0 means "year unknown" (contacts.proto); Qt's QDate has no
+            // year 0 and KContacts uses -1 for year-less birthdays.
+            const int inYear = in.birthday().year();
+            const QDate date(inYear == 0 ? -1 : inYear, in.birthday().month(), in.birthday().day());
+            if (inYear < 0 || !date.isValid()) {
+                return QStringLiteral("Not a date: %1-%2-%3").arg(inYear).arg(in.birthday().month()).arg(in.birthday().day());
             }
             a.setBirthday(date);
         } else {

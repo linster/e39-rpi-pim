@@ -95,6 +95,9 @@ bool GrpcServer::start(const QString &listenAddress)
 
 void GrpcServer::shutdown()
 {
+    if (m_shutdownThread.joinable()) {
+        return;
+    }
     if (!m_server) {
         postToQt([this] {
             Q_EMIT stopped();

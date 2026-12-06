@@ -23,11 +23,14 @@ void findBody(const KMime::Content *content, Candidates *found)
     }
     const auto *type = content->contentType();
     if (type && type->isMultipart()) {
+        const bool alternative = type->isSubtype("alternative");
         for (const auto *child : content->contents()) {
             findBody(child, found);
-            // multipart/alternative: the plain part wins over HTML in any
-            // order; multipart/mixed: the first text part is the body.
-            if (found->plain) {
+            // multipart/alternative: keep looking so text/plain wins over
+            // text/html in any order. Other multiparts (multipart/mixed,
+            // multipart/related): stop once a body part is found so a later
+            // inline text/plain footer doesn't replace an HTML-only body.
+            if (found->plain || (!alternative && found->html)) {
                 return;
             }
         }

@@ -186,6 +186,30 @@ private Q_SLOTS:
         QCOMPARE(back.summary().display_name(), "Dana Whitford");
         QCOMPARE(back.phones(0).type(), v1::PHONE_TYPE_WORK);
         QCOMPARE(back.addresses(0).street(), "9 Jasper Ave");
+
+        // Year-less birthday (year = 0) round-trips cleanly.
+        v1::ContactFields yearless;
+        yearless.set_given_name("Sam");
+        yearless.mutable_birthday()->set_year(0);
+        yearless.mutable_birthday()->set_month(5);
+        yearless.mutable_birthday()->set_day(15);
+        KContacts::Addressee b;
+        QCOMPARE(contacts::applyFields(b, yearless), QString());
+        const auto yearlessOut = contacts::contactOf(b, 8, 42, m_numbers);
+        QCOMPARE(yearlessOut.birthday().year(), 0);
+        QCOMPARE(yearlessOut.birthday().month(), 5);
+        QCOMPARE(yearlessOut.birthday().day(), 15);
+        const QByteArray v4 = KContacts::VCardConverter().exportVCard(b, KContacts::VCardConverter::v4_0);
+        const auto v4Back = contacts::contactOf(KContacts::VCardConverter().parseVCard(v4), 8, 42, m_numbers);
+        QCOMPARE(v4Back.birthday().year(), 0);
+        QCOMPARE(v4Back.birthday().month(), 5);
+        QCOMPARE(v4Back.birthday().day(), 15);
+
+        // URL-only photo (not embedded) must not report has_photo.
+        KContacts::Addressee urlPhoto;
+        urlPhoto.setFormattedName(QStringLiteral("Remote Photo"));
+        urlPhoto.setPhoto(KContacts::Picture(QStringLiteral("https://example.com/avatar.jpg")));
+        QVERIFY(!contacts::contactOf(urlPhoto, 9, 42, m_numbers).summary().has_photo());
     }
 
     void updateKeepsTheRest()
@@ -236,6 +260,11 @@ private Q_SLOTS:
         QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("emails")}).isEmpty());
         in.Clear();
         in.mutable_birthday()->set_month(13);
+        QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("birthday")}).isEmpty());
+        in.Clear();
+        in.mutable_birthday()->set_year(-1);
+        in.mutable_birthday()->set_month(5);
+        in.mutable_birthday()->set_day(15);
         QVERIFY(!contacts::applyFields(a, in, {QStringLiteral("birthday")}).isEmpty());
         in.Clear();
         in.add_urls("no scheme");
