@@ -15,6 +15,7 @@
 #include <Akonadi/MessageFlags>
 #include <Akonadi/MessageParts>
 #include <Akonadi/Monitor>
+#include <Akonadi/ServerManager>
 #include <Akonadi/SpecialCollectionAttribute>
 #include <Akonadi/SpecialMailCollections>
 #include <Akonadi/CollectionStatisticsJob>
@@ -36,6 +37,9 @@ constexpr int FolderReloadMs = 500;
 // Counts are re-read after messages change (statistics notifications only
 // come for collections monitored as such, not by mime type).
 constexpr int StatisticsRefreshMs = 300;
+// How long the bridge's own deletes/moves are remembered so late
+// notifications from before the change don't resurrect items.
+constexpr qint64 KeepTombstoneMs = 10 * 60 * 1000;
 
 using MessagePtr = std::shared_ptr<KMime::Message>;
 
@@ -68,6 +72,17 @@ bool newerFirst(const v1::MessageSummary &a, const v1::MessageSummary &b)
         return a.date().seconds() > b.date().seconds();
     }
     return a.id() > b.id();
+}
+
+void updateFlags(v1::MessageSummary &summary, const Akonadi::Item::Flags &flags)
+{
+    summary.set_seen(flags.contains(Akonadi::MessageFlags::Seen));
+    summary.set_flagged(flags.contains(Akonadi::MessageFlags::Flagged));
+    summary.set_answered(flags.contains(Akonadi::MessageFlags::Answered) || flags.contains(Akonadi::MessageFlags::Replied));
+    summary.set_forwarded(flags.contains(Akonadi::MessageFlags::Forwarded));
+    if (flags.contains(Akonadi::MessageFlags::HasAttachment)) {
+        summary.set_has_attachments(true);
+    }
 }
 
 } // namespace
@@ -137,14 +152,59 @@ MailStore::MailStore(QObject *parent)
     connect(m_monitor, qOverload<const Akonadi::Collection &>(&Akonadi::Monitor::collectionChanged), this, foldersChanged);
     connect(m_monitor, &Akonadi::Monitor::collectionMoved, this, foldersChanged);
     connect(m_monitor, &Akonadi::Monitor::collectionRemoved, this, [this](const Akonadi::Collection &collection) {
-        if (const auto it = m_messages.constFind(collection.id()); it != m_messages.cend()) {
+        m_settled.remove(collection.id());
+        m_lastActivity.remove(collection.id());
+        m_statisticsDue.remove(collection.id());
+        if (const auto it = m_messages.find(collection.id()); it != m_messages.end()) {
             for (const auto &[itemId, summary] : it->byItem) {
                 m_itemFolder.remove(itemId);
             }
+            auto waiting = std::exchange(it->waiting, {});
             m_messages.erase(it);
+            const auto gone = notFound(QStringLiteral("No folder %1").arg(collection.id()));
+            for (auto &done : waiting) {
+                done(gone);
+            }
         }
         reloadFoldersSoon();
     });
+    // A restarted Akonadi may have different data; clear caches and unblock
+    // any in-flight loads.
+    connect(Akonadi::ServerManager::self(), &Akonadi::ServerManager::stopped, this, &MailStore::onAkonadiStopped);
+}
+
+void MailStore::onAkonadiStopped()
+{
+    qCInfo(lcMail) << "Akonadi stopped; clearing the mail cache";
+    ++m_loadGen;
+    m_folderReload.stop();
+    m_statisticsRefresh.stop();
+    m_statisticsDue.clear();
+    m_foldersLoaded = false;
+    m_foldersLoading = false;
+    m_folders.clear();
+    m_folderIndex.clear();
+    m_itemFolder.clear();
+    m_newMail.clear();
+    m_lastActivity.clear();
+    m_settled.clear();
+    m_outbox.clear();
+    m_deleted.clear();
+    m_leftFolder.clear();
+
+    const grpc::Status unavailable(grpc::StatusCode::UNAVAILABLE, "Akonadi isn't running");
+    auto folderWaiting = std::exchange(m_foldersWaiting, {});
+    std::vector<std::function<void(grpc::Status)>> messageWaiting;
+    for (auto &entry : m_messages) {
+        std::move(entry.waiting.begin(), entry.waiting.end(), std::back_inserter(messageWaiting));
+    }
+    m_messages.clear();
+    for (auto &done : folderWaiting) {
+        done(unavailable);
+    }
+    for (auto &done : messageWaiting) {
+        done(unavailable);
+    }
 }
 
 MailStore::~MailStore() = default;
@@ -240,11 +300,15 @@ void MailStore::startFolderLoad()
         return;
     }
     m_foldersLoading = true;
+    const quint64 gen = m_loadGen;
     auto *job = new Akonadi::CollectionFetchJob(Akonadi::Collection::root(), Akonadi::CollectionFetchJob::Recursive, this);
     job->fetchScope().setContentMimeTypes({QLatin1StringView(MailMimeType)});
     job->fetchScope().setIncludeStatistics(true);
     job->fetchScope().setListFilter(Akonadi::CollectionFetchScope::NoFilter);
-    connect(job, &KJob::result, this, [this, job] {
+    connect(job, &KJob::result, this, [this, job, gen] {
+        if (gen != m_loadGen) {
+            return;
+        }
         finishFolderLoad(job->collections(), jobStatus(job));
     });
 }
@@ -476,17 +540,24 @@ void MailStore::loadMessages(qint64 folderId, std::function<void(grpc::Status)> 
 void MailStore::startMessageLoad(qint64 folderId)
 {
     m_messages[folderId].loading = true;
+    const quint64 gen = m_loadGen;
     auto *job = new Akonadi::ItemFetchJob(Akonadi::Collection(folderId), this);
     setUpFetchScope(job->fetchScope());
     job->setDeliveryOption(Akonadi::ItemFetchJob::EmitItemsInBatches);
-    connect(job, &Akonadi::ItemFetchJob::itemsReceived, this, [this, folderId](const Akonadi::Item::List &items) {
+    connect(job, &Akonadi::ItemFetchJob::itemsReceived, this, [this, folderId, gen](const Akonadi::Item::List &items) {
+        if (gen != m_loadGen) {
+            return;
+        }
         for (const auto &item : items) {
             store(folderId, item);
             // Queued before the bridge started: report when it goes out.
             trackOutbox(folderId, item, false);
         }
     });
-    connect(job, &KJob::result, this, [this, job, folderId] {
+    connect(job, &KJob::result, this, [this, job, folderId, gen] {
+        if (gen != m_loadGen) {
+            return;
+        }
         finishMessageLoad(folderId, jobStatus(job));
     });
 }
@@ -531,6 +602,9 @@ std::optional<qint64> MailStore::folderOf(qint64 itemId) const
 
 void MailStore::store(qint64 folderId, const Akonadi::Item &item)
 {
+    if (m_deleted.contains(item.id()) || m_leftFolder.contains({folderId, item.id()})) {
+        return;
+    }
     const auto it = m_messages.find(folderId);
     if (it == m_messages.end() || (!it->loaded && !it->loading)) {
         return;
@@ -554,14 +628,25 @@ void MailStore::forget(qint64 folderId, qint64 itemId)
 
 void MailStore::applyMove(const Akonadi::Item::List &items, qint64 toFolderId)
 {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_leftFolder.removeIf([now](const auto &entry) {
+        return now - entry.value() > KeepTombstoneMs;
+    });
     for (const auto &item : items) {
+        m_leftFolder.insert({item.parentCollection().id(), item.id()}, now);
+        m_leftFolder.remove({toFolderId, item.id()});
         onItemMoved(item, item.parentCollection(), Akonadi::Collection(toFolderId));
     }
 }
 
 void MailStore::applyRemove(const Akonadi::Item::List &items)
 {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_deleted.removeIf([now](const auto &entry) {
+        return now - entry.value() > KeepTombstoneMs;
+    });
     for (const auto &item : items) {
+        m_deleted.insert(item.id(), now);
         onItemRemoved(item);
     }
 }
@@ -579,11 +664,26 @@ void MailStore::onItemAdded(const Akonadi::Item &item, const Akonadi::Collection
 
 void MailStore::onItemChanged(const Akonadi::Item &item)
 {
-    const qint64 folderId = item.parentCollection().id();
-    if (folderId <= 0) {
+    if (item.mimeType() != QLatin1StringView(MailMimeType) || m_deleted.contains(item.id())) {
         return;
     }
-    store(folderId, item);
+    const qint64 folderId = item.parentCollection().id() > 0 ? item.parentCollection().id() : folderOf(item.id()).value_or(-1);
+    if (folderId <= 0 || m_leftFolder.contains({folderId, item.id()})) {
+        return;
+    }
+    if (const auto current = folderOf(item.id()); current && *current != folderId) {
+        return;
+    }
+    if (item.hasPayload<MessagePtr>()) {
+        store(folderId, item);
+    } else if (const auto it = m_messages.find(folderId); it != m_messages.end()) {
+        // Attribute- or flag-only notifications may arrive without ENVELOPE:
+        // keep the cached headers and only refresh flags.
+        if (const auto entry = it->byItem.find(item.id()); entry != it->byItem.end()) {
+            updateFlags(entry->second, item.flags());
+            it->dirty = true;
+        }
+    }
     trackOutbox(folderId, item, true);
     Q_EMIT messagesChanged(folderId);
 }
@@ -601,11 +701,7 @@ void MailStore::onItemsFlagsChanged(const Akonadi::Item::List &items)
             if (const auto entry = it->byItem.find(item.id()); entry != it->byItem.end()) {
                 // The notification may come without a payload: keep the
                 // headers, update the flags.
-                const auto flags = item.flags();
-                entry->second.set_seen(flags.contains(Akonadi::MessageFlags::Seen));
-                entry->second.set_flagged(flags.contains(Akonadi::MessageFlags::Flagged));
-                entry->second.set_answered(flags.contains(Akonadi::MessageFlags::Answered) || flags.contains(Akonadi::MessageFlags::Replied));
-                entry->second.set_forwarded(flags.contains(Akonadi::MessageFlags::Forwarded));
+                updateFlags(entry->second, item.flags());
                 it->dirty = true;
             }
         }
@@ -641,7 +737,10 @@ void MailStore::onItemMoved(const Akonadi::Item &item, const Akonadi::Collection
         m_outbox.erase(outbox);
     }
     forget(from.id(), item.id());
-    store(to.id(), item);
+    if (!m_deleted.contains(item.id())) {
+        m_leftFolder.remove({to.id(), item.id()});
+        store(to.id(), item);
+    }
     Q_EMIT messagesChanged(from.id());
     Q_EMIT messagesChanged(to.id());
 }
@@ -676,17 +775,23 @@ void MailStore::trackOutbox(qint64 folderId, const Akonadi::Item &item, bool rep
 void MailStore::checkNewMail(qint64 folderId, const Akonadi::Item &item)
 {
     const Folder *f = folder(folderId);
-    if (!f || f->proto.role() != v1::MAIL_FOLDER_ROLE_INBOX || item.flags().contains(Akonadi::MessageFlags::Seen)) {
+    if (!f || f->proto.role() != v1::MAIL_FOLDER_ROLE_INBOX) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_settled.contains(folderId)) {
+        const qint64 last = m_lastActivity.value(folderId, now);
+        if (now - last < m_newMailSettleMs) {
+            // Still filling up (first sync): wait for a quiet spell.
+            m_lastActivity.insert(folderId, now);
+            return;
+        }
+        m_settled.insert(folderId);
+    }
+    if (item.flags().contains(Akonadi::MessageFlags::Seen)) {
         return;
     }
     const QString account = f->collection.resource();
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qint64 last = m_lastActivity.value(folderId, now);
-    m_lastActivity.insert(folderId, now);
-    if (now - last < m_newMailSettleMs) {
-        // Still filling up (first sync): not news.
-        return;
-    }
     const v1::MessageSummary summary = summaryOf(item, folderId);
     if (QDateTime::currentSecsSinceEpoch() - summary.date().seconds() > NewMailMaxAgeSecs) {
         return;
@@ -697,7 +802,11 @@ void MailStore::checkNewMail(qint64 folderId, const Akonadi::Item &item)
     }
     if (!pending) {
         pending = std::make_shared<PendingNewMail>();
-        QTimer::singleShot(NewMailWindowMs, this, [this, folderId, account] {
+        const quint64 gen = m_loadGen;
+        QTimer::singleShot(NewMailWindowMs, this, [this, folderId, account, gen] {
+            if (gen != m_loadGen) {
+                return;
+            }
             const auto pending = m_newMail.take(folderId);
             if (!pending) {
                 return;

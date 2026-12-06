@@ -13,6 +13,7 @@
 #include <Akonadi/ItemFetchScope>
 #include <Akonadi/ItemModifyJob>
 #include <Akonadi/Monitor>
+#include <Akonadi/ServerManager>
 
 #include <KContacts/Addressee>
 
@@ -114,6 +115,30 @@ ContactStore::ContactStore(QObject *parent)
         watchIfContactAccount(instance);
     }
     connect(agents, &Akonadi::AgentManager::instanceAdded, this, &ContactStore::watchIfContactAccount);
+    connect(Akonadi::ServerManager::self(), &Akonadi::ServerManager::stopped, this, &ContactStore::onAkonadiStopped);
+}
+
+void ContactStore::onAkonadiStopped()
+{
+    qCInfo(lcContacts) << "Akonadi stopped; clearing the contacts cache";
+    ++m_loadGen;
+    m_reload.stop();
+    m_addressBooks.clear();
+    m_addressBookIndex.clear();
+    m_contacts.clear();
+    m_byE164.clear();
+    m_byTail.clear();
+    m_deleted.clear();
+    m_sorted.clear();
+    m_sortedDirty = true;
+    m_loaded = false;
+    m_loading = false;
+    m_reloadAfter = false;
+    auto waiting = std::exchange(m_waiting, {});
+    const grpc::Status unavailable(grpc::StatusCode::UNAVAILABLE, "Akonadi isn't running");
+    for (auto &done : waiting) {
+        done(unavailable);
+    }
 }
 
 void ContactStore::watchIfContactAccount(const Akonadi::AgentInstance &instance)
@@ -152,10 +177,14 @@ void ContactStore::startLoad()
         return;
     }
     m_loading = true;
+    const quint64 gen = m_loadGen;
     auto *job = new Akonadi::CollectionFetchJob(Akonadi::Collection::root(), Akonadi::CollectionFetchJob::Recursive, this);
     job->fetchScope().setContentMimeTypes({contactMimeType()});
     job->fetchScope().setListFilter(Akonadi::CollectionFetchScope::NoFilter);
-    connect(job, &KJob::result, this, [this, job] {
+    connect(job, &KJob::result, this, [this, job, gen] {
+        if (gen != m_loadGen) {
+            return;
+        }
         if (job->error()) {
             finishLoad(jobStatus(job));
             return;
@@ -203,7 +232,10 @@ void ContactStore::startLoad()
         for (const auto &c : std::as_const(books)) {
             auto *items = new Akonadi::ItemFetchJob(c, this);
             items->fetchScope().fetchFullPayload();
-            connect(items, &KJob::result, this, [this, items, pending, failed, book = c.id()] {
+            connect(items, &KJob::result, this, [this, items, pending, failed, book = c.id(), gen] {
+                if (gen != m_loadGen) {
+                    return;
+                }
                 if (items->error()) {
                     // An address book that can't be read (a resource
                     // that's offline): keep the others.
