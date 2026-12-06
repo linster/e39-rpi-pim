@@ -1,35 +1,34 @@
 # e39-rpi-pim
 
 Akonadi → gRPC bridge for the e39-rpi HMI. It gives the HMI (Kotlin +
-Compose, [`e39-rpi`](https://github.com/linster/e39-rpi)) calendars, events and to-dos from
+Compose, [`e39-rpi`](https://github.com/linster/e39-rpi)) calendars, events,
+to-dos, mail, and contacts/caller ID from
 [Akonadi](https://userbase.kde.org/Akonadi), KDE's PIM storage service, so that
-Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
-draws.
+Akonadi handles accounts and sync (CalDAV/CardDAV, Google, IMAP/SMTP, ...) and
+the HMI only draws.
 
-**Status (2026-11-16):**
+**Status:**
 
-- **The bridge** (this repo) is done for calendars, events and to-dos
-  (`CalendarService`, `TodoService`), accounts (CalDAV with CardDAV,
-  Google, mail; `AccountService`, `AuthService`), mail (`MailService`),
-  contacts and caller names (`ContactService`) and Akonadi's state
-  (`StatusService`). Phases 0–5, 7, 8 and 10.
-- **The HMI** (e39-rpi `master`) uses all of it: calendar week and month
-  views and the event editor, to-dos, mail (reading, writing, settings),
-  contacts (list, details, editing, the picker for mail), one accounts
-  screen shared by the apps, with logins on a phone by QR code, and UI
-  tests. Phases 3, 9 and 11.
-- **On the device** (phase 6): e39-rpi-yocto's `meta-e39rpi-pim` runs the
-  container with podman and is on its `main`. It's tested in qemuarm64 with
-  the arm64 image; the Raspberry Pi itself is next.
-- **Open:** a browser login for Gmail's mail (#5), measurements on the Pi
-  (TODO phase 6), and the rest of "Later".
+- **Bridge (this repo):** Feature-complete for calendars, events and to-dos
+  (`CalendarService`, `TodoService`), accounts (CalDAV/CardDAV, Google,
+  IMAP/SMTP; `AccountService`, `AuthService`), mail (`MailService`),
+  contacts and caller ID (`ContactService`), and Akonadi health
+  (`StatusService`), backed by unit and isolated-Akonadi integration tests.
+- **HMI ([`e39-rpi`](https://github.com/linster/e39-rpi)):** Integrates all
+  services (calendar week/month views and event editor, to-dos, mail
+  reading/composing/settings, contacts and mail contact picker, shared
+  accounts screen with phone QR-code OAuth login, and UI tests).
+- **Device packaging (`e39-rpi-yocto`, `meta-e39rpi-pim`):** Runs the arm64
+  container with podman on `main`.
+- **Open:** OAuth2 login for Gmail IMAP (app passwords work today; see #5),
+  on-hardware Pi resource measurements, and optional follow-ups in
+  [`TODO.md`](TODO.md).
 
-The work plan is in [`TODO.md`](TODO.md); problems found in Akonadi and KDE
-PIM, and what the bridge does about them, in
-[`AKONADI_BUGS.md`](AKONADI_BUGS.md). Packaging for the device: "Packaging"
-below; the layer's own README in e39-rpi-yocto
-(`layers/meta-e39rpi-pim/README.md`) is the reference, and
-[`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md) is the handover it started from.
+Details: work plan in [`TODO.md`](TODO.md), Akonadi/KDE PIM bugs and
+workarounds in [`AKONADI_BUGS.md`](AKONADI_BUGS.md), and device packaging
+under "Packaging" below (with `layers/meta-e39rpi-pim/README.md` in
+`e39-rpi-yocto` as the reference and [`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md)
+as the initial handover).
 
 ## Architecture
 
@@ -53,7 +52,8 @@ Raspberry Pi 4 (Yocto, e39rpi distro)
 ```
 
 - **e39pim-bridge** is a small C++/Qt 6 daemon. It links Akonadi's client
-  library and KCalendarCore and serves a gRPC API on `127.0.0.1:50052`
+  library, KCalendarCore, KMime, MailTransport, KContacts, libkgapi,
+  QtKeychain and libphonenumber, and serves a gRPC API on `127.0.0.1:50052`
   (the maps backend is on 50051).
 - **Akonadi runs inside the same container** as the bridge, with its own
   D-Bus session bus. Only the gRPC port leaves the container. The container
@@ -62,9 +62,9 @@ Raspberry Pi 4 (Yocto, e39rpi distro)
   user logged in with, reach the bridge's login listener (see "Accounts and
   OAuth").
 - **The HMI never sees Akonadi.** The `.proto` files describe calendars,
-  events and to-dos, not Akonadi items and collections. A different backend
-  (e.g. CalDAV straight from Kotlin with dav4jvm + ical4j) could replace this
-  repo without changing the HMI.
+  events, to-dos, mail, contacts and accounts, not Akonadi items and
+  collections. A different backend could replace this repo without changing
+  the HMI.
 
 ### Why this design
 
@@ -85,8 +85,8 @@ and stay inside this repo.
 proto/e39pim_api/v1/   gRPC API; this repo owns it, the HMI copies it
 src/                   e39pim-bridge (C++20, Qt 6, CMake)
 tests/                 unit tests and tests against an isolated Akonadi
-testdata/              calendar.ics used by the tests and run-dev.sh --test-calendar
-container/             Containerfile (deps, build, test, runtime stages), entrypoint, Akonadi config
+testdata/              calendar.ics, contacts.vcf and mail/eml/ used by the tests and run-dev.sh --test-calendar
+container/             Containerfile (deps, patched kcalendarcore/kimap, build, test, runtime stages), entrypoint, keyring init, xdg-open shim, patches, Akonadi config
 scripts/               check-proto.sh, build-container.sh, run-dev.sh, test.sh
 ```
 
@@ -125,8 +125,8 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
 | `status.proto` | `StatusService` | `GetStatus`, `WatchStatus` (stream): Akonadi's state, versions, database driver. |
 | `calendar.proto` | `CalendarService` | `ListCalendars`, `ListEvents`, `GetEvent`, `CreateEvent`, `UpdateEvent`, `DeleteEvent`, `WatchChanges` (stream). See "Events" and "Writing" below. |
 | `todo.proto` | `TodoService` | `ListTodos`, `CreateTodo`, `UpdateTodo`, `SetTodoCompleted`, `DeleteTodo`. For `TodoListScreen`. |
-| `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SyncNow`. |
-| `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: asks the HMI to open a login page in its browser. |
+| `account.proto` | `AccountService` | `ListAccounts`, `WatchAccounts` (stream), `AddCalDavAccount`, `AddGoogleAccount`, `DiscoverMailSettings`, `AddMailAccount`, `StartLogin`, `RemoveAccount`, `SetAccountOnline`, `SetContactsEnabled`, `SyncNow`. |
+| `auth.proto` | `AuthService` | `WatchAuthRequests` (stream), `CancelAuth`: sends OAuth login URLs for the HMI to show (via its QR-code phone login flow). |
 | `mail.proto` | `MailService` | `ListMailFolders`, `ListMessages` (paged), `GetMessage`, `GetMessageHtml` (plus the HTML body, for a web view), `SetMessageFlags`, `MoveMessages`, `TrashMessages`, `SendMessage`, `SearchMessages`, `WatchMail` (stream). See "Mail" below. |
 | `contacts.proto` | `ContactService` | `ListAddressBooks`, `ListContacts` (sorted, paged), `GetContact`, `SearchContacts`, `FindByPhoneNumber` (caller names), `GetContactPhoto`, `CreateContact`, `UpdateContact`, `DeleteContact`, `WatchContacts` (stream). See "Contacts" below. |
 | `common.proto` | | `Date`; ID and error conventions. |
@@ -149,8 +149,9 @@ PROTOC=$C/protoc-4.28.2-linux-x86_64.exe PROTOC_INCLUDE=$C/wkt-4.28.2 scripts/ch
   `AgendaCalendarEventData` (`start`/`end` `Instant`s).
 - `ListEvents` and `GetEvent` take the HMI's time zone, which decides which
   days all-day events fall on and where "floating" times (no zone in the
-  iCalendar data) are. So the container's zone doesn't have to match the
-  HMI's.
+  iCalendar data) are; `UpdateEvent` and `DeleteEvent` also take an optional
+  `time_zone` for resolving floating repeating occurrences. So the
+  container's zone doesn't have to match the HMI's.
 - IDs: `event_id` is the Akonadi item ID of the event (for repeating events,
   the series, also for its moved occurrences); an occurrence adds
   `recurrence_id` (its original start; all-day: the date at 00:00 UTC).
@@ -242,14 +243,15 @@ Akonadi. Mail accounts (IMAP + SMTP) are set up through `AccountService`
   the stand-in.
 - **Change notices** (`WatchMail`): folders and messages changed
   (coalesced), new mail, sent / send failed (outbox items moving to the sent
-  folder, or getting an `ErrorAttribute`). New mail is only reported for
-  inboxes that have been quiet for 30 s (an account's first sync adds
-  messages without pause; resources go idle between the folder list and
-  the messages, so their status can't tell), for messages from the last 48
-  hours, and not for bursts of more than 50.
-- **Monitoring**: the monitor watches mail by type and each folder by
-  collection; by type alone Akonadi doesn't report moves or statistics
-  changes. Counts are re-read after changes. The bridge's own moves and
+  folder, or getting an `ErrorAttribute`). New mail is only reported once an
+  inbox has settled after initial sync (30 s quiet; resources go idle between
+  the folder list and the messages, so their status can't tell), then
+  coalesced over a 2 s window for messages from the last 48 hours, and
+  suppressed for bursts of more than 50.
+- **Monitoring**: the monitor watches mail by type, each mail-capable
+  resource (so new accounts' folders are noticed), and each folder by
+  collection (by type alone Akonadi doesn't report moves or statistics
+  changes). Counts are re-read after changes. The bridge's own moves and
   deletes update its cache directly too.
 - **Search** (`SearchMessages`) matches subject, sender and recipients in
   the cached headers; no full-text search (Akonadi's needs the indexing
@@ -319,8 +321,9 @@ removed together (`src/mailaccounts.cpp`):
   replies go out through the right server. The first identity with an
   address becomes the default (mail sent without an account).
 
-Before creating anything both logins are tried (KIMAP: PLAIN, then the
-LOGIN command; KSMTP: its own choice of PLAIN/LOGIN/CRAM-MD5):
+Before creating anything both logins are tried (KIMAP: `PLAIN`, `AUTH=LOGIN`,
+then the `LOGIN` command; KSMTP: its own choice of `PLAIN`/`LOGIN`/`CRAM-MD5`,
+saving the method that actually succeeded):
 UNAUTHENTICATED if a server refuses the password, UNAVAILABLE if it can't
 be reached or TLS fails, FAILED_PRECONDITION if it offers no password
 login. The image has the SASL plugins for LOGIN and CRAM-MD5
@@ -406,8 +409,9 @@ the resource (resources cache passwords).
        account's e-mail, binary data = a `QDataStream` of
        `QMap<QString,QString>{accessToken, refreshToken, scopes}` (scopes
        comma-separated) (`resources/google-groupware/googlesettings.cpp`).
-    5. It sets the resource's `Account` (the e-mail) over D-Bus
-       (`/Settings`), restarts the resource, and sends `AuthFinished`.
+    5. It sets the resource's `Account` (the e-mail), `Calendars` and
+       `TaskLists` over D-Bus (`/Settings`), calls `reconfigure()` so the
+       resource reloads them, and sends `AuthFinished`.
   - **Why KDE's Google OAuth client ID/secret are in `src/googlelogin.h`**:
     `GoogleLogins::ClientId` and `GoogleLogins::ClientSecret` are copied
     verbatim from KDE's public `kdepim-runtime` source
@@ -725,9 +729,10 @@ For a faster compile/fix loop than rebuilding the image, use
 ### Tests
 
 `scripts/test.sh` builds the Containerfile's `test` stage (build tools +
-Akonadi + the resources + gnome-keyring + Radicale) and runs CMake and
-ctest in it with the source mounted, under `dbus-run-session`, as the host
-user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
+Akonadi + the resources + patched `kcalendarcore`/`kimap` + gnome-keyring +
+Radicale + Dovecot + aiosmtpd + Cyrus SASL plugins + libphonenumber) and runs
+CMake and ctest in it with the source mounted, under `dbus-run-session`, as the
+host user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
 
 - `tests/occurrences_test.cpp`: the expansion (`src/occurrences.cpp`)
   straight from `testdata/calendar.ics`, without Akonadi: the week's
@@ -877,7 +882,6 @@ multi-user host or a network-facing server:
   `MAIL_SECURITY_NONE` are accepted for local test servers, not for real
   accounts over untrusted networks. The CalDAV login check only follows
   same-origin redirects so `Authorization` headers aren't forwarded off-host.
-
 - **Google OAuth client credentials**: `src/googlelogin.h` embeds KDE PIM's
   public desktop OAuth `ClientId` and `ClientSecret` (from upstream
   `kdepim-runtime`) so tokens obtained by the bridge can be refreshed by
