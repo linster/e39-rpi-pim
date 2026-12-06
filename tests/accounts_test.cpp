@@ -17,6 +17,7 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTest>
 #include <QUrlQuery>
 
@@ -447,6 +448,63 @@ private Q_SLOTS:
         std::tie(status, added) = addDav(unreachable, RadicaleUser, RadicalePassword);
         QCOMPARE(status.error_code(), grpc::StatusCode::UNAVAILABLE);
         qInfo() << "Unreachable:" << status.error_message().c_str();
+
+        // Cross-origin redirect must not forward Basic credentials.
+        QTcpServer trap;
+        QVERIFY(trap.listen(QHostAddress::LocalHost));
+        bool trapHit = false;
+        connect(&trap, &QTcpServer::newConnection, &trap, [&] {
+            trapHit = true;
+            if (auto *s = trap.nextPendingConnection()) {
+                s->close();
+                s->deleteLater();
+            }
+        });
+        QTcpServer redirector;
+        QVERIFY(redirector.listen(QHostAddress::LocalHost));
+        connect(&redirector, &QTcpServer::newConnection, &redirector, [&] {
+            auto *s = redirector.nextPendingConnection();
+            auto replied = std::make_shared<bool>(false);
+            connect(s, &QTcpSocket::readyRead, s, [s, &trap, replied] {
+                if (*replied) {
+                    return;
+                }
+                *replied = true;
+                const QByteArray req = s->readAll();
+                if (req.startsWith("PROPFIND /offhost")) {
+                    s->write(QStringLiteral("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%1/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                 .arg(trap.serverPort())
+                                 .toLatin1());
+                } else if (req.startsWith("PROPFIND /samehost")) {
+                    s->write("HTTP/1.1 302 Found\r\nLocation: /target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    s->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                s->disconnectFromHost();
+            });
+            connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+        });
+        const QString base = QStringLiteral("http://127.0.0.1:%1").arg(redirector.serverPort());
+        std::tie(status, added) = addDav(base + QStringLiteral("/offhost"), RadicaleUser, RadicalePassword);
+        QCOMPARE(status.error_code(), grpc::StatusCode::UNAVAILABLE);
+        QVERIFY(!trapHit);
+
+        // Same-origin redirect is followed and still checks the password.
+        std::tie(status, added) = addDav(base + QStringLiteral("/samehost"), RadicaleUser, QStringLiteral("wrong"));
+        QCOMPARE(status.error_code(), grpc::StatusCode::UNAUTHENTICATED);
+
+        // Loopback check used by GrpcServer::start() to warn on network binds.
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("127.0.0.1:50052")));
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("localhost:50052")));
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("[::1]:50052")));
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("unix:/tmp/e39pim.sock")));
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("ipv4:127.0.0.1:50052")));
+        QVERIFY(isLoopbackListenAddress(QStringLiteral("ipv6:[::1]:50052")));
+        QVERIFY(!isLoopbackListenAddress(QStringLiteral("0.0.0.0:50052")));
+        QVERIFY(!isLoopbackListenAddress(QStringLiteral("[::]:50052")));
+        QVERIFY(!isLoopbackListenAddress(QStringLiteral(":50052")));
+        QVERIFY(!isLoopbackListenAddress(QStringLiteral("192.168.1.5:50052")));
+        QVERIFY(!isLoopbackListenAddress(QStringLiteral("example.com:50052")));
 
         // Nothing was created.
         const auto [listed, list] = call(m_bridge.accounts.get(), &Accounts::ListAccounts, v1::ListAccountsRequest());
