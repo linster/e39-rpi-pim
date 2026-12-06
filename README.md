@@ -795,6 +795,26 @@ on permanent UTC-6.
   (`setAncestorRetrieval(Parent)`); `mutable_*()` on a protobuf message sets
   the field, so all-day events must not touch `start`/`end`.
 
+## Security
+
+This bridge is built for a dedicated, single-user embedded head unit, not a
+multi-user host or a network-facing server:
+
+- **gRPC is plaintext and unauthenticated** (with server reflection enabled).
+  Keep `--listen` / `E39PIM_GRPC_BIND` on loopback (`127.0.0.1:50052`, the
+  default, or `[::1]`). Binding to a non-loopback address exposes full
+  read/write access to mail, contacts, calendars and account setup to the
+  network; the bridge logs a warning if started that way.
+- **Unencrypted password store**: `container/keyring-init.sh` initializes an
+  unencrypted `gnome-keyring` file (`login.keyring`) under `/data/share/keyrings`
+  so headless boots don't prompt for a password. Account passwords and OAuth
+  tokens on disk are protected only by filesystem permissions on the `/data`
+  volume (mode `0700` on the device).
+- **Use HTTPS/TLS for real accounts**: `http://` CalDAV URLs and
+  `MAIL_SECURITY_NONE` are accepted for local test servers, not for real
+  accounts over untrusted networks. The CalDAV login check only follows
+  same-origin redirects so `Authorization` headers aren't forwarded off-host.
+
 ## License
 
 MPL 2.0, see [`LICENSE`](LICENSE).

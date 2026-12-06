@@ -11,6 +11,11 @@
 
 namespace e39pim {
 
+// True for loopback/local-only gRPC bind targets (127.0.0.0/8, [::1],
+// localhost, unix:). Everything else exposes the unauthenticated API on the
+// network.
+bool isLoopbackListenAddress(const QString &listenAddress);
+
 // The gRPC server and the services it serves.
 class GrpcServer final : public QObject
 {

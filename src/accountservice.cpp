@@ -21,6 +21,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <memory>
 
 Q_LOGGING_CATEGORY(lcAccounts, "e39pim.accounts")
 
@@ -130,6 +131,16 @@ QStringList withContacts(const QStringList &urls, bool contacts)
         }
     }
     return out;
+}
+
+bool sameOrigin(const QUrl &a, const QUrl &b)
+{
+    auto effectivePort = [](const QUrl &u) {
+        return u.port(u.scheme().compare(QLatin1StringView("https"), Qt::CaseInsensitive) == 0 ? 443 : 80);
+    };
+    return a.scheme().compare(b.scheme(), Qt::CaseInsensitive) == 0
+        && a.host().compare(b.host(), Qt::CaseInsensitive) == 0
+        && effectivePort(a) == effectivePort(b);
 }
 
 } // namespace
@@ -411,12 +422,30 @@ void AccountService::checkCalDavLogin(const QUrl &url, const QString &username, 
     request.setRawHeader("Depth", "0");
     request.setRawHeader("Authorization", "Basic " + (username + u':' + password).toUtf8().toBase64());
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/xml; charset=utf-8"));
+    // Follow only same-origin redirects so Basic credentials are never
+    // forwarded to a different host, port or downgraded scheme.
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
     QNetworkReply *reply = m_network->sendCustomRequest(
         request,
         "PROPFIND",
         QByteArrayLiteral(R"(<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><current-user-principal/></prop></propfind>)"));
-    connect(reply, &QNetworkReply::finished, this, [reply, url, done = std::move(done)] {
+    auto blockedTarget = std::make_shared<QUrl>();
+    connect(reply, &QNetworkReply::redirected, this, [reply, url, blockedTarget](const QUrl &target) {
+        if (sameOrigin(url, target)) {
+            Q_EMIT reply->redirectAllowed();
+            return;
+        }
+        qCWarning(lcAccounts) << "Refusing to forward CalDAV login check from" << url.host() << "to" << target.host();
+        *blockedTarget = target;
+        reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [reply, url, blockedTarget, done = std::move(done)] {
         reply->deleteLater();
+        if (blockedTarget->isValid()) {
+            done(grpc::Status(grpc::StatusCode::UNAVAILABLE,
+                              QStringLiteral("%1 redirected to %2; use that URL directly").arg(url.host(), blockedTarget->toString()).toStdString()));
+            return;
+        }
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (code == 401 || code == 403) {
             done(grpc::Status(grpc::StatusCode::UNAUTHENTICATED, QStringLiteral("%1 refused the user name or password").arg(url.host()).toStdString()));
