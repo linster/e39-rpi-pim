@@ -82,6 +82,7 @@ private:
     void finishLoad(const grpc::Status &status);
     void reloadSoon();
     void watchIfContactAccount(const Akonadi::AgentInstance &instance);
+    void onAkonadiStopped();
     void store(const Akonadi::Item &item, qint64 addressBookId);
     void forget(qint64 itemId);
     // Fetches the item fresh (payload, revision) and checks it can be
@@ -109,6 +110,7 @@ private:
     bool m_reloadAfter = false;
     std::vector<std::function<void(grpc::Status)>> m_waiting;
     QTimer m_reload;
+    quint64 m_loadGen = 0;
 };
 
 } // namespace e39pim

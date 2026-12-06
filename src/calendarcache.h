@@ -11,12 +11,14 @@
 
 #include <grpcpp/grpcpp.h>
 
+#include <Akonadi/AgentInstance>
 #include <Akonadi/Collection>
 #include <Akonadi/Item>
 
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 
 #include <functional>
 #include <vector>
@@ -73,6 +75,7 @@ private:
 
     void startLoad(qint64 collectionId);
     void finishLoad(qint64 collectionId, const grpc::Status &status);
+    void watchIfCalendarAccount(const Akonadi::AgentInstance &instance);
 
     void onItemAdded(const Akonadi::Item &item, const Akonadi::Collection &collection);
     void onItemChanged(const Akonadi::Item &item);
@@ -92,6 +95,7 @@ private:
 
     Akonadi::Monitor *m_monitor;
     QHash<qint64, Entry> m_collections;
+    QSet<qint64> m_knownCalendars; // calendar collection IDs seen (for collectionRemoved)
     QHash<qint64, qint64> m_itemCollection; // item ID -> collection ID (loaded items)
     // The bridge's own deletes Akonadi hasn't reported yet (item ID -> when,
     // ms since the epoch): notifications about them are stale. Item IDs

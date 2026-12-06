@@ -134,6 +134,7 @@ private:
     void reloadFoldersSoon();
     // Monitors a mail account (IMAP, maildir) by resource; reloads folders.
     void watchIfMailAccount(const Akonadi::AgentInstance &instance);
+    void onAkonadiStopped();
 
     void onItemAdded(const Akonadi::Item &item, const Akonadi::Collection &collection);
     void onItemChanged(const Akonadi::Item &item);
@@ -168,10 +169,19 @@ private:
     QHash<qint64, qint64> m_itemFolder; // item -> folder, loaded folders only
     QHash<qint64, std::shared_ptr<PendingNewMail>> m_newMail;
     // Per folder: when it was first seen or last had a message added
-    // (ms since the epoch), for the quiet time.
+    // (ms since the epoch), while still waiting for its initial quiet time.
     QHash<qint64, qint64> m_lastActivity;
+    // Inboxes that have finished their initial quiet time (arrivals count
+    // as new mail rather than a first sync).
+    QSet<qint64> m_settled;
     int m_newMailSettleMs = DefaultNewMailSettleMs;
     QHash<qint64, OutboxEntry> m_outbox; // item ID -> what it is
+    // The bridge's own deletes/moves (item ID or {folder, item} -> when, ms)
+    // so late Akonadi notifications from before the change don't resurrect
+    // items in their old folder.
+    QHash<qint64, qint64> m_deleted;
+    QHash<std::pair<qint64, qint64>, qint64> m_leftFolder;
+    quint64 m_loadGen = 0;
 };
 
 } // namespace e39pim

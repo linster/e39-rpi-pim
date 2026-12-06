@@ -2,6 +2,8 @@
 
 #include "akonadiutil.h"
 
+#include <Akonadi/AgentManager>
+#include <Akonadi/AgentType>
 #include <Akonadi/ItemFetchJob>
 #include <Akonadi/ItemFetchScope>
 #include <Akonadi/Monitor>
@@ -19,6 +21,14 @@ Q_LOGGING_CATEGORY(lcCache, "e39pim.cache")
 namespace e39pim {
 
 namespace {
+
+const QString GenericCalendarMimeType = QStringLiteral("text/calendar");
+
+bool isCalendarMimeTypes(const QStringList &types)
+{
+    return types.contains(KCalendarCore::Event::eventMimeType()) || types.contains(KCalendarCore::Todo::todoMimeType())
+        || types.contains(GenericCalendarMimeType);
+}
 
 KCalendarCore::Incidence::Ptr incidenceOf(const Akonadi::Item &item)
 {
@@ -60,9 +70,22 @@ CalendarCache::CalendarCache(QObject *parent)
     , m_monitor(new Akonadi::Monitor(this))
 {
     m_monitor->setObjectName(QStringLiteral("e39pim-calendar-monitor"));
-    m_monitor->setAllMonitored(true);
+    // Only calendar types and calendar-capable resources: monitoring
+    // everything with fetchFullPayload() would pull full email bodies and
+    // contacts into the calendar cache and fire spurious calendarsChanged().
+    m_monitor->setMimeTypeMonitored(KCalendarCore::Event::eventMimeType());
+    m_monitor->setMimeTypeMonitored(KCalendarCore::Todo::todoMimeType());
+    m_monitor->setMimeTypeMonitored(GenericCalendarMimeType);
+    m_monitor->fetchCollection(true);
     m_monitor->itemFetchScope().fetchFullPayload();
     m_monitor->itemFetchScope().setAncestorRetrieval(Akonadi::ItemFetchScope::Parent);
+
+    auto *agents = Akonadi::AgentManager::self();
+    const auto instances = agents->instances();
+    for (const auto &instance : instances) {
+        watchIfCalendarAccount(instance);
+    }
+    connect(agents, &Akonadi::AgentManager::instanceAdded, this, &CalendarCache::watchIfCalendarAccount);
 
     connect(m_monitor, &Akonadi::Monitor::itemAdded, this, &CalendarCache::onItemAdded);
     connect(m_monitor, &Akonadi::Monitor::itemChanged, this, [this](const Akonadi::Item &item) {
@@ -71,14 +94,21 @@ CalendarCache::CalendarCache(QObject *parent)
     connect(m_monitor, &Akonadi::Monitor::itemRemoved, this, &CalendarCache::onItemRemoved);
     connect(m_monitor, &Akonadi::Monitor::itemMoved, this, &CalendarCache::onItemMoved);
 
-    auto collectionsChanged = [this] {
-        Q_EMIT calendarsChanged();
+    auto calendarCollectionChanged = [this](const Akonadi::Collection &collection) {
+        if (isCalendarMimeTypes(collection.contentMimeTypes())) {
+            m_knownCalendars.insert(collection.id());
+            Q_EMIT calendarsChanged();
+        } else if (m_knownCalendars.contains(collection.id())) {
+            Q_EMIT calendarsChanged();
+        }
     };
-    connect(m_monitor, &Akonadi::Monitor::collectionAdded, this, collectionsChanged);
-    connect(m_monitor, qOverload<const Akonadi::Collection &>(&Akonadi::Monitor::collectionChanged), this, collectionsChanged);
+    connect(m_monitor, &Akonadi::Monitor::collectionAdded, this, calendarCollectionChanged);
+    connect(m_monitor, qOverload<const Akonadi::Collection &>(&Akonadi::Monitor::collectionChanged), this, calendarCollectionChanged);
     connect(m_monitor, &Akonadi::Monitor::collectionRemoved, this, [this](const Akonadi::Collection &collection) {
+        bool wasCalendar = m_knownCalendars.remove(collection.id()) || isCalendarMimeTypes(collection.contentMimeTypes());
         const auto it = m_collections.find(collection.id());
         if (it != m_collections.end()) {
+            wasCalendar = true;
             for (auto itemIt = it->items.cbegin(); itemIt != it->items.cend(); ++itemIt) {
                 m_itemCollection.remove(itemIt.key());
             }
@@ -86,7 +116,9 @@ CalendarCache::CalendarCache(QObject *parent)
                 m_collections.erase(it);
             }
         }
-        Q_EMIT calendarsChanged();
+        if (wasCalendar) {
+            Q_EMIT calendarsChanged();
+        }
     });
 
     // A restarted Akonadi may have different data; start over.
@@ -100,8 +132,17 @@ CalendarCache::CalendarCache(QObject *parent)
                 it = m_collections.erase(it);
             }
         }
+        m_knownCalendars.clear();
         m_itemCollection.clear();
+        m_deleted.clear();
     });
+}
+
+void CalendarCache::watchIfCalendarAccount(const Akonadi::AgentInstance &instance)
+{
+    if (isCalendarMimeTypes(instance.type().mimeTypes()) && instance.type().capabilities().contains(QLatin1StringView("Resource"))) {
+        m_monitor->setResourceMonitored(instance.identifier().toLatin1());
+    }
 }
 
 bool CalendarCache::isLoaded(qint64 collectionId) const
@@ -154,6 +195,8 @@ void CalendarCache::load(const QList<qint64> &collectionIds, std::function<void(
 
 void CalendarCache::startLoad(qint64 collectionId)
 {
+    m_knownCalendars.insert(collectionId);
+    m_monitor->setCollectionMonitored(Akonadi::Collection(collectionId));
     Entry &entry = m_collections[collectionId];
     entry.loading = true;
     entry.stale = false;

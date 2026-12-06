@@ -279,12 +279,15 @@ private Q_SLOTS:
     void completeRepeatingTodo()
     {
         // Completing a repeating to-do moves it to the next occurrence.
+        // Pick a due date in the future so completing it today always
+        // advances by one week regardless of the current date.
+        const QDate due = QDate::currentDate().addDays(7);
         v1::Todo in;
         in.set_summary("Check tire pressure");
-        *in.mutable_due_date() = date(2026, 11, 20);
+        *in.mutable_due_date() = date(due.year(), due.month(), due.day());
         grpc::Status error;
         auto todo = *newTodo(in, Phoenix, &error);
-        todo->setDtStart(QDateTime(QDate(2026, 11, 20), QTime(0, 0), QTimeZone::LocalTime));
+        todo->setDtStart(QDateTime(due, QTime(0, 0), QTimeZone::LocalTime));
         todo->recurrence()->setWeekly(1);
 
         in.set_completed(true);
@@ -292,7 +295,7 @@ private Q_SLOTS:
         completed.completed = true;
         QVERIFY(applyTodo(in, completed, todo, Phoenix).ok());
         QVERIFY(!todo->isCompleted());
-        QCOMPARE(todo->dtDue().date(), QDate(2026, 11, 27));
+        QCOMPARE(todo->dtDue().date(), due.addDays(7));
     }
 
     void exclude()

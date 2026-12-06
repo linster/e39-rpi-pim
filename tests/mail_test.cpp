@@ -8,7 +8,9 @@
 #include "testbridge.h"
 
 #include <Akonadi/AgentManager>
+#include <Akonadi/ErrorAttribute>
 #include <Akonadi/ItemCreateJob>
+#include <Akonadi/ItemModifyJob>
 #include <Akonadi/ResourceSynchronizationJob>
 
 #include <KIdentityManagementCore/Identity>
@@ -452,28 +454,64 @@ private Q_SLOTS:
         // The account's first sync was the last thing added to the inbox:
         // let it settle (the quiet time), so this counts as new.
         QTest::qWait(1500);
+        // Mail activity must not trigger calendar cache notices.
+        QSignalSpy calChanged(&m_bridge.store->cache(), &CalendarCache::calendarsChanged);
+        QSignalSpy evChanged(&m_bridge.store->cache(), &CalendarCache::eventsChanged);
         const qsizetype before = m_notices->messages().size();
-        auto message = std::make_shared<KMime::Message>();
-        message->from()->addAddress("anna@example.com", QStringLiteral("Anna"));
-        message->to()->addAddress("stefan@example.com");
-        message->subject()->fromUnicodeString(QStringLiteral("Are you close?"));
-        message->date()->setDateTime(QDateTime::currentDateTime());
-        message->contentType()->setMimeType("text/plain");
-        message->setBody("Waiting at the gas station.");
-        message->assemble();
-        Akonadi::Item item;
-        item.setMimeType(QStringLiteral("message/rfc822"));
-        item.setPayload(message);
-        auto *create = new Akonadi::ItemCreateJob(item, Akonadi::Collection(*fromApiId(m_folderIds.value(QStringLiteral("inbox")))));
-        QVERIFY2(create->exec(), qPrintable(create->errorString()));
+
+        auto createInboxMail = [this](const QString &subject, const QDateTime &when) {
+            auto message = std::make_shared<KMime::Message>();
+            message->from()->addAddress("anna@example.com", QStringLiteral("Anna"));
+            message->to()->addAddress("stefan@example.com");
+            message->subject()->fromUnicodeString(subject);
+            message->date()->setDateTime(when);
+            message->contentType()->setMimeType("text/plain");
+            message->setBody("Waiting at the gas station.");
+            message->assemble();
+            Akonadi::Item item;
+            item.setMimeType(QStringLiteral("message/rfc822"));
+            item.setPayload(message);
+            auto *create = new Akonadi::ItemCreateJob(item, Akonadi::Collection(*fromApiId(m_folderIds.value(QStringLiteral("inbox")))));
+            QVERIFY2(create->exec(), qPrintable(create->errorString()));
+        };
+        // Two arrivals back-to-back in the same sync must both be counted,
+        // not have the second dropped by the settle window.
+        const QDateTime now = QDateTime::currentDateTime();
+        createInboxMail(QStringLiteral("Are you close?"), now.addSecs(-60));
+        createInboxMail(QStringLiteral("Found parking"), now);
 
         const auto notice = m_notices->waitFor([](const v1::MailNotice &n) { return n.has_new_mail(); }, 10000, before);
         QVERIFY(notice);
-        QCOMPARE(notice->new_mail().count(), 1);
+        QCOMPARE(notice->new_mail().count(), 2);
         QCOMPARE(notice->new_mail().folder_id(), m_folderIds.value(QStringLiteral("inbox")));
         QCOMPARE(notice->new_mail().account_id(), m_account.identifier().toStdString());
-        QCOMPARE(notice->new_mail().latest().subject(), "Are you close?");
+        QCOMPARE(notice->new_mail().latest().subject(), "Found parking");
         QCOMPARE(notice->new_mail().latest().from().name(), "Anna");
+        QCOMPARE(calChanged.count(), 0);
+        QCOMPARE(evChanged.count(), 0);
+    }
+
+    // Attribute-only updates (no ENVELOPE payload) must not wipe cached headers.
+    void attributeOnlyChangeKeepsHeaders()
+    {
+        const auto found = message("inbox", "Found parking");
+        QVERIFY(found);
+        const qsizetype before = m_notices->messages().size();
+        Akonadi::Item item(*fromApiId(found->id()));
+        item.addAttribute(new Akonadi::ErrorAttribute(QStringLiteral("test note")));
+        auto *modify = new Akonadi::ItemModifyJob(item);
+        modify->setIgnorePayload(true);
+        modify->disableRevisionCheck();
+        QVERIFY2(modify->exec(), qPrintable(modify->errorString()));
+
+        const std::string inbox = m_folderIds.value(QStringLiteral("inbox"));
+        QVERIFY(m_notices->waitFor([&](const v1::MailNotice &n) {
+            return n.has_messages_changed() && n.messages_changed().folder_id() == inbox;
+        }, 10000, before));
+        const auto after = message("inbox", "Found parking");
+        QVERIFY(after);
+        QCOMPARE(after->from().name(), "Anna");
+        QCOMPARE(after->from().email(), "anna@example.com");
     }
 
     void sendWithoutAccount()

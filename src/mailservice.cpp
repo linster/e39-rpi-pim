@@ -1,6 +1,7 @@
 #include "mailservice.h"
 
 #include "akonadiutil.h"
+#include "mailaccounts.h"
 #include "mailtext.h"
 #include "resources.h"
 
@@ -58,11 +59,19 @@ const KIdentityManagementCore::Identity &identityFor(const QString &accountId)
 {
     auto *manager = KIdentityManagementCore::IdentityManager::self();
     if (!accountId.isEmpty()) {
-        const auto instance = Akonadi::AgentManager::self()->instance(accountId);
-        if (instance.isValid() && !resourceSetting(instance, QStringLiteral("useDefaultIdentity")).toBool()) {
-            const QVariant uoid = resourceSetting(instance, QStringLiteral("accountIdentity"));
-            if (uoid.isValid()) {
-                return manager->identityForUoidOrDefault(uoid.toUInt());
+        // Read the resource's config file directly so a busy/syncing IMAP
+        // resource doesn't time out on D-Bus and fall back to the default
+        // identity.
+        if (const auto uoid = mailaccounts::resourceIdentity(accountId)) {
+            return manager->identityForUoidOrDefault(*uoid);
+        }
+        if (resourceConfigFile(accountId).isEmpty()) {
+            const auto instance = Akonadi::AgentManager::self()->instance(accountId);
+            if (instance.isValid() && !resourceSetting(instance, QStringLiteral("useDefaultIdentity")).toBool()) {
+                const QVariant uoid = resourceSetting(instance, QStringLiteral("accountIdentity"));
+                if (uoid.isValid()) {
+                    return manager->identityForUoidOrDefault(uoid.toUInt());
+                }
             }
         }
     }
