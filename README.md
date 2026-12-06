@@ -1,26 +1,35 @@
 # e39-rpi-pim
 
 Akonadi → gRPC bridge for the e39-rpi HMI. It gives the HMI (Kotlin +
-Compose, `~/BMW/e39-rpi`) calendars, events and to-dos from
+Compose, [`e39-rpi`](https://github.com/linster/e39-rpi)) calendars, events and to-dos from
 [Akonadi](https://userbase.kde.org/Akonadi), KDE's PIM storage service, so that
 Akonadi handles accounts and sync (CalDAV, Google, ...) and the HMI only
 draws.
 
-**Status: phases 7–8 and 10 (bridge side) done** (phase 6, on the Pi, in
-progress: the Yocto layer runs it in QEMU). The container runs Akonadi and
-the bridge; the bridge reads and writes calendars, events and to-dos
-(`CalendarService`, `TodoService`), sets up accounts (CalDAV with CardDAV,
-Google, mail; `AccountService`, `AuthService`), reads and sends mail
-(`MailService`), serves contacts and caller names (`ContactService`) and
-reports Akonadi's state (`StatusService`). The HMI
-(branch `pim-calendar` of e39-rpi) shows events in its week and month
-views, saves them from its event editor, has a to-do list, account
-screens, mail and contacts repositories, and debug windows. Next: the mail
-and contacts screens (phase 11) and the rest of phase 6 on the Pi. The work plan is in
-[`TODO.md`](TODO.md); problems found in Akonadi and KDE PIM, and what the
-bridge does about them, in [`AKONADI_BUGS.md`](AKONADI_BUGS.md); packaging
-it for the device (e39-rpi-yocto) in
-[`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md).
+**Status (2026-11-16):**
+
+- **The bridge** (this repo) is done for calendars, events and to-dos
+  (`CalendarService`, `TodoService`), accounts (CalDAV with CardDAV,
+  Google, mail; `AccountService`, `AuthService`), mail (`MailService`),
+  contacts and caller names (`ContactService`) and Akonadi's state
+  (`StatusService`). Phases 0–5, 7, 8 and 10.
+- **The HMI** (e39-rpi `master`) uses all of it: calendar week and month
+  views and the event editor, to-dos, mail (reading, writing, settings),
+  contacts (list, details, editing, the picker for mail), one accounts
+  screen shared by the apps, with logins on a phone by QR code, and UI
+  tests. Phases 3, 9 and 11.
+- **On the device** (phase 6): e39-rpi-yocto's `meta-e39rpi-pim` runs the
+  container with podman and is on its `main`. It's tested in qemuarm64 with
+  the arm64 image; the Raspberry Pi itself is next.
+- **Open:** a browser login for Gmail's mail (#5), measurements on the Pi
+  (TODO phase 6), and the rest of "Later".
+
+The work plan is in [`TODO.md`](TODO.md); problems found in Akonadi and KDE
+PIM, and what the bridge does about them, in
+[`AKONADI_BUGS.md`](AKONADI_BUGS.md). Packaging for the device: "Packaging"
+below; the layer's own README in e39-rpi-yocto
+(`layers/meta-e39rpi-pim/README.md`) is the reference, and
+[`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md) is the handover it started from.
 
 ## Architecture
 
@@ -30,12 +39,12 @@ Raspberry Pi 4 (Yocto, e39rpi distro)
 +----------------------------+          +----------------------------------+
 | e39rpi-hmi (JVM, Compose)  |          | e39pim container (podman)        |
 |                            |   gRPC   |                                  |
-| calendar screens,          |<-------->| e39pim-bridge (C++/Qt 6)         |
-| WeekViewRepo, ...          | 127.0.0.1|   Akonadi client lib,            |
-| (generated Kotlin client)  |  :50052  |   KCalendarCore                  |
+| calendar, mail, contacts,  |<-------->| e39pim-bridge (C++/Qt 6)         |
+| accounts screens           | 127.0.0.1|   Akonadi client lib,            |
+| (generated Kotlin client)  |  :50052  |   KCalendarCore, KMime, KContacts|
 |                            |          |        |                         |
-| OAuth / captive-portal     |          |        v                         |
-| browser (future)           |          | akonadi_control                  |
+| phone-login page (QR code) |          |        v                         |
+| on the car's network :8095 |          | akonadi_control                  |
 +----------------------------+          | akonadiserver (SQLite)           |
                                         | akonadi_davgroupware_resource    |
                                         | akonadi_google_resource, ...     |
@@ -49,8 +58,9 @@ Raspberry Pi 4 (Yocto, e39rpi distro)
 - **Akonadi runs inside the same container** as the bridge, with its own
   D-Bus session bus. Only the gRPC port leaves the container. The container
   uses the host network so that OAuth loopback redirects
-  (`http://127.0.0.1:<port>/`) from the HMI's browser reach the account
-  plugin (see "Accounts and OAuth").
+  (`http://127.0.0.1:<port>/`), which the HMI passes on from the phone the
+  user logged in with, reach the bridge's login listener (see "Accounts and
+  OAuth").
 - **The HMI never sees Akonadi.** The `.proto` files describe calendars,
   events and to-dos, not Akonadi items and collections. A different backend
   (e.g. CalDAV straight from Kotlin with dav4jvm + ical4j) could replace this
@@ -78,8 +88,10 @@ tests/                 unit tests and tests against an isolated Akonadi
 testdata/              calendar.ics used by the tests and run-dev.sh --test-calendar
 container/             Containerfile (deps, build, test, runtime stages), entrypoint, Akonadi config
 scripts/               check-proto.sh, build-container.sh, run-dev.sh, test.sh
-systemd/               (phase 6) host units (podman) for the Yocto layer
 ```
+
+The device's systemd units (podman) are in e39-rpi-yocto
+(`layers/meta-e39rpi-pim/recipes-pim/e39pim/`), not here.
 
 ## gRPC API (`e39pim.v1`)
 
@@ -362,8 +374,10 @@ the resource (resources cache passwords).
     `"<resource id>,$default$"` (e.g.
     `akonadi_davgroupware_resource_0,$default$`), text data
     (`resources/dav/resource/settings.cpp`).
-- **Google**: needs an OAuth login in a browser. The HMI will get a browser
-  used only for OAuth logins and Wi-Fi captive portals.
+- **Google**: needs an OAuth login in a browser. The car has none, so the
+  user logs in **on a phone** (e39-rpi #46: `PhoneLoginScreen`,
+  `PhoneLoginRelay`): the HMI shows a QR code for a page it serves on the
+  car's network (port 8095), one random link per login.
   - How libkgapi logs in (`FullAuthenticationJob`): it listens on
     `127.0.0.1:<random port>`, builds the Google login URL with
     `redirect_uri=http://127.0.0.1:<port>` and opens it with
@@ -380,10 +394,13 @@ the resource (resources cache passwords).
        `needs_login`) creates the resource if needed and starts the
        `AuthJob`.
     2. The bridge sends the URL on `AuthService.WatchAuthRequests`; the HMI
-       opens it in its browser; the user logs in with the knob/keyboard.
-    3. Google redirects to `http://127.0.0.1:<port>/`, the bridge's
-       listener. The browser runs on the Pi and the container uses the host
-       network, so 127.0.0.1 is the same for both.
+       shows the QR code, and the user opens the login on their phone.
+    3. Google redirects to `http://127.0.0.1:<port>/`: on the phone that's
+       the phone itself, so the page doesn't load. The user copies its
+       address and pastes it on the HMI's page; the HMI checks it belongs
+       to this login and hands it to the bridge's listener on the Pi
+       (`finishLogin`). The container uses the host network, so the HMI
+       reaches the listener on 127.0.0.1.
     4. The bridge stores the account in the password store the way the
        resource does: QtKeychain service `Akonadi Google`, key = the Google
        account's e-mail, binary data = a `QDataStream` of
@@ -391,16 +408,31 @@ the resource (resources cache passwords).
        comma-separated) (`resources/google-groupware/googlesettings.cpp`).
     5. It sets the resource's `Account` (the e-mail) over D-Bus
        (`/Settings`), restarts the resource, and sends `AuthFinished`.
-  - The client ID/secret, scopes and storage format are kdepim-runtime
-    internals copied into the bridge; tests check them, and they're part of
+  - **Why KDE's Google OAuth client ID/secret are in `src/googlelogin.h`**:
+    `GoogleLogins::ClientId` and `GoogleLogins::ClientSecret` are copied
+    verbatim from KDE's public `kdepim-runtime` source
+    (`resources/google-groupware/googlesettings.cpp`), along with the scopes
+    and QtKeychain binary format. Google OAuth 2.0 treats installed/desktop
+    app client secrets as public identifiers (not confidential secrets), and
+    Google binds every refresh token to the `client_id` that issued it:
+    because `akonadi_google_resource` refreshes expired access tokens itself
+    using the credentials compiled into it, the bridge's `AuthJob` **must**
+    use those exact same credentials (unless you also rebuild
+    `kdepim-runtime` with your own Google Cloud OAuth app, in which case set
+    `E39PIM_GOOGLE_CLIENT_ID` and `E39PIM_GOOGLE_CLIENT_SECRET`). Expect
+    automated secret scanners (such as GitHub Secret Scanning) to flag
+    `ClientSecret`—it is KDE's public desktop client credential, not a
+    private key or user token. Tests check these values, and they're part of
     the KDE upgrade routine (TODO "Later").
   - As a fallback, `xdg-open` in the container is a shim that sends any URL
     a resource opens to the bridge (`AuthRequest` without an account), so
     nothing silently fails to open.
-  - Google refuses logins in some embedded browsers (it checks the user
-    agent; Android/iOS web views are blocked). The HMI's browser should be
-    a full browser engine with a normal user agent; test a Google login with
-    it early.
+  - The login happens in the phone's own browser, so Google's block on
+    embedded web views doesn't apply. Google's short-code login
+    (google.com/device) can't replace it: it doesn't allow calendar,
+    contacts or mail scopes.
+  - Gmail's **mail** (IMAP) still needs an app password; a browser login
+    for it is #5.
 - **Exchange (EWS)**: out of scope; its resource is the one that embeds
   QtWebEngine for OAuth (`resources/ews/ewsclient/auth/ewsoauth.cpp`).
 - **Password store**: see "Password store" below.
@@ -518,19 +550,44 @@ causes trouble.
   start on a big SD card; to shrink it later, build kdepim-runtime in the
   image with only the resources we use (TODO "Later").
 - Podman, not Docker: no background daemon (Docker's cost ~60–100 MB RAM).
-- Persistent state (Akonadi database and file store, resource config, secrets)
-  is a volume under the `hmi` user's home, so the image can be replaced.
-- The Yocto layer `meta-e39rpi-pim` (in `~/e39-rpi-yocto`) will install
-  podman (`meta-virtualization`), the image (built into the rootfs, loaded on
-  first boot), and a systemd unit that starts it after the HMI is up with a
-  low `CPUWeight` and a `MemoryMax` cap.
+- **On the device** (e39-rpi-yocto, `layers/meta-e39rpi-pim`; its README
+  has the details):
+  - podman 5 (crun, netavark) from `meta-virtualization`;
+  - the image ships as an OCI archive (`E39PIM_CONTAINER_ARCHIVE` in
+    `local.conf`; a plain `.oci.tar`: its layers are gzip-compressed
+    already) and is loaded into podman on first boot and after an update
+    (`e39pim-image-load`). That took 12–14 min in qemuarm64; the HMI shows
+    "First-boot setup / Calendars & mail: about N min left" meanwhile;
+  - `e39pim.timer` starts the container 30 s after boot, below the HMI
+    (`CPUWeight`/`IOWeight` 20, `MemoryHigh` 500M, `MemoryMax` 800M), with
+    the host network, the host's time zone, and logs in the journal
+    (`journalctl -u e39pim`); a clean stop gives Akonadi time to close
+    SQLite;
+  - persistent state (Akonadi database and file store, resource config,
+    secrets) is `/var/lib/e39pim`, the container's `/data`, so the image
+    can be replaced;
+  - **the container runs in its own user namespace**: its uids 0–65535 are
+    host uids 1000000 and up, so `pim` (uid 1000 in the image) is the
+    host's system user `e39pim` (1001000), which owns `/var/lib/e39pim`. Not
+    host uid 1000, which is the HMI's user `hmi`, and its root isn't
+    root. If `pim`'s uid in the Containerfile changes, change
+    `E39PIM_CONTAINER_UID` in `e39pim.bb` too.
+- **Building the arm64 image** (for the Pi and qemuarm64) on an x86-64
+  laptop: `scripts/build-container.sh --platform linux/arm64` with QEMU user
+  emulation (`qemu-user-static` + binfmt). Everything runs emulated:
+  about an hour. Then
+  `podman save --format oci-archive -o e39pim-<version>-arm64.oci.tar e39pim:<version>`.
+  - Build from a clean checkout: the bridge reports `git describe` of it.
+  - podman's image store is shared: an arm64 build pulls the arm64
+    `alpine:3.24` under the same tag an amd64 build uses, and the two
+    can swap it under each other. Pin the base by digest for the arm64
+    build (`--build-arg ALPINE=docker.io/library/alpine@sha256:...`).
+  - Put podman's `TMPDIR` on a big disk (`/var/tmp` filled up once), and
+    remove the untagged images builds leave behind (`podman image prune`,
+    when no other build is running).
 
 **Development: the same container on the laptop** (x86-64), with the HMI
-running from the IDE and connecting to `localhost:50052`. The arm64 image is
-built with `podman build --platform linux/arm64`, which needs QEMU user
-emulation (`qemu-user-static` + binfmt) on the laptop. It isn't set up yet
-(arm64 containers fail with "Exec format error"); the alternative is
-building on the Pi.
+running from the IDE and connecting to `localhost:50052`.
 
 **Later, maybe: native Yocto recipes** (`meta-qt6` + KDE's
 `yocto-meta-kf6` + our own recipes for Akonadi, kdepim-runtime, ...). The
@@ -566,7 +623,13 @@ bridge and the HMI wouldn't change, only how they're shipped.
 ## Resource estimates (Raspberry Pi 4)
 
 Estimates until TODO phase 6 measures on the Pi. Measure the same way as the
-HMI (`~/e39-rpi-yocto/README.md`, "Memory usage").
+HMI (`e39-rpi-yocto`'s `README.md`, "Memory usage").
+
+**Measured in qemuarm64** (2026-11-14, arm64 image `5e00b54`, idle, no
+accounts): the container's cgroup (`e39pim.service`) used 152 MB, of which
+~50 MB anonymous memory and ~96 MB file cache (reclaimable); peak 154 MB.
+Well under the unit's `MemoryHigh` (500M). Still to measure on the Pi,
+with accounts and during a first sync.
 
 **Measured on the laptop** (x86_64, phase 1, 2026-11-12, idle, no accounts
 yet). PSS splits shared pages (Qt, KDE libraries) between the processes that
@@ -815,6 +878,29 @@ multi-user host or a network-facing server:
   accounts over untrusted networks. The CalDAV login check only follows
   same-origin redirects so `Authorization` headers aren't forwarded off-host.
 
+- **Google OAuth client credentials**: `src/googlelogin.h` embeds KDE PIM's
+  public desktop OAuth `ClientId` and `ClientSecret` (from upstream
+  `kdepim-runtime`) so tokens obtained by the bridge can be refreshed by
+  `akonadi_google_resource`. These are public installed-app credentials, not
+  private keys or user tokens (see "Accounts and OAuth" above; overridable
+  via `E39PIM_GOOGLE_CLIENT_ID` / `E39PIM_GOOGLE_CLIENT_SECRET`).
+
 ## License
 
-MPL 2.0, see [`LICENSE`](LICENSE).
+This repository's source code is licensed under the Mozilla Public License
+2.0 — see [`LICENSE`](LICENSE).
+
+### Third-party libraries and container patches
+
+- The bridge links Qt 6, KDE Frameworks 6, KDE PIM / Akonadi, QtKeychain,
+  gRPC, protobuf, and libphonenumber (MPL-2.0 Section 3.3 is compatible with
+  LGPLv2.1+/GPLv2+ secondary licenses, BSD, and Apache-2.0).
+- `container/patches/` contains patches applied during container builds to
+  two KDE libraries licensed under **LGPL-2.0-or-later** (`kcalendarcore` and
+  `kimap`; see "Patched libraries" above and [`AKONADI_BUGS.md`](AKONADI_BUGS.md)).
+  If you redistribute built container images publicly (e.g. via GitHub
+  Releases or a container registry), keeping these patches and the
+  `container/Containerfile` build recipe publicly available alongside the
+  image covers the corresponding-source requirements for those patched
+  libraries. Both patches are candidates to submit upstream to KDE once
+  verified against upstream `master`.

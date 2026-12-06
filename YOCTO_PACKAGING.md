@@ -1,5 +1,14 @@
 # Packaging the PIM bridge for e39-rpi-yocto
 
+> **Status, 2026-11-16:** done in qemuarm64 and merged into e39-rpi-yocto
+> `main` (#7, #13); the Pi is next (TODO phase 6). Some things below have
+> changed since this was written: the container runs as its own host user
+> `e39pim` (uid mapping), the archive is a plain `.oci.tar`, the image load
+> no longer holds up the boot and tells the HMI how long it takes, and its
+> record moved to `/var/lib/containers/e39pim-image`. The layer's README
+> (`layers/meta-e39rpi-pim/README.md`) and this repo's README ("Packaging")
+> are current.
+
 A handover for phase 6 (TODO.md): getting the bridge onto the Pi through
 the Yocto build. What the container needs from the device, what the Yocto
 layer (`meta-e39rpi-pim`) does and where it stands, how to build and test
@@ -15,7 +24,7 @@ repos.
 | Container image, x86-64 | Built and used for the qemux86-64 tests (`e39pim-b90f5e2-amd64`, older: no mail). Not needed any more: the Pi and qemuarm64 are arm64. |
 | Container image, arm64 | **Not built yet.** `--platform linux/arm64` works on the laptop now (qemu-user-static + binfmt installed; checked with an arm64 Alpine container). A build was started and stopped after a few minutes; build time unknown (expect much longer than the ~10 min native: everything runs emulated). |
 | `meta-e39rpi-pim` | Written, built and tested in **qemux86-64** with the old x86-64 image (TO_STILL_TEST "PIM bridge"). Not built for qemuarm64 or the Pi. |
-| Yocto branch | e39-rpi-yocto `claude-pim-integration`, worktree `~/e39-rpi-yocto-pim`. Pushed up to `6d6e20e`. **Local, not pushed:** `edbc370` (Pim service group in the HMI configs), `fed1213` (merge of `main` at `e735087`, e39-rpi submodule → `30f0e30`), and an uncommitted, untested architecture check in `e39pim.bb` (below). |
+| Yocto layer | `meta-e39rpi-pim` in `e39-rpi-yocto` (originally developed on a feature branch before merging to `main`; see status note above). |
 
 ## The container: what it needs from the host
 
@@ -59,23 +68,22 @@ and "How the container runs" have the details).
 
 ### Building the arm64 archive
 
-On the laptop (podman runs the arm64 build steps through
+On an x86-64 build host (podman runs the arm64 build steps through
 qemu-user-static; no VM needed):
 
-    cd ~/e39-rpi-pim                      # clean checkout of the commit to ship
+    cd /path/to/e39-rpi-pim               # clean checkout of the commit to ship
     TMPDIR=~/.cache/podman-tmp \
     E39PIM_IMAGE=e39pim:<commit>-arm64 scripts/build-container.sh --platform linux/arm64
     podman save --format oci-archive e39pim:<commit>-arm64 \
-      | zstd -T0 -19 > ~/e39-rpi-yocto-pim/build_dir/e39pim-images/e39pim-<commit>-arm64.oci.tar.zst
+      | zstd -T0 -19 > /path/to/e39-rpi-yocto/build_dir/e39pim-images/e39pim-<commit>-arm64.oci.tar.zst
 
-- `TMPDIR`: podman's temporary files go to `/var/tmp` by default, on the
-  laptop's root partition, which ran out of space once. `~/.cache/podman-tmp`
-  is on `/home`.
+- `TMPDIR`: podman's temporary files go to `/var/tmp` by default, which can
+  fill a small root partition; point `TMPDIR` at a larger filesystem if
+  needed.
 - The version baked into the bridge (`StatusService`) is `git describe`
   of the checkout; build from a clean tree.
-- `/home` was 97–99 % full; `podman image prune -f` (dangling images
-  only) freed 14 GB once. Don't prune volumes or containers: other
-  projects (maps) have theirs.
+- `podman image prune -f` (dangling images only) helps reclaim disk space
+  after repeated multi-stage builds without touching volumes or containers.
 - Check: `podman image inspect e39pim:<commit>-arm64 --format '{{.Architecture}}'` → `arm64`.
 - **After an arm64 build, podman's local `alpine:3.24` tag is the arm64
   image**: a later build without `--platform` quietly builds arm64 too
@@ -132,16 +140,16 @@ installs `packagegroup-e39rpi-pim` only when the layer is in
   loading. The Pi grows its root partition to the card on first boot.
 - **HMI configs** (`meta-e39rpi-gui`, `files/{qemuall,rpi}/e39-config/
   config.conf`): `ServiceGroupsOnStartup` lists groups explicitly, so the
-  new **`Pim`** group (the new-mail notifier) has to be in it
-  (`edbc370`, not pushed). Harmless without the bridge.
+  new **`Pim`** group (the new-mail notifier) has to be in it. Harmless
+  without the bridge.
 - **temurin-jre on x86-64** needed patchelf to start on qemux86-64
   (`4b9b0d7`); irrelevant for arm64.
 
-### Build settings used in the worktree (local.conf, not committed)
+### Example `local.conf` build settings
 
-    DL_DIR = "/home/stefan/e39-rpi-yocto/build_dir/build/downloads"
-    SSTATE_DIR = "/home/stefan/e39-rpi-yocto/build_dir/build/sstate-cache"
-    E39PIM_CONTAINER_ARCHIVE = "/home/stefan/e39-rpi-yocto-pim/build_dir/e39pim-images/e39pim-<commit>-arm64.oci.tar.zst"
+    DL_DIR = "/path/to/yocto/downloads"
+    SSTATE_DIR = "/path/to/yocto/sstate-cache"
+    E39PIM_CONTAINER_ARCHIVE = "/path/to/e39pim-images/e39pim-<commit>-arm64.oci.tar"
     INHERIT += "rm_work"
     RM_WORK_EXCLUDE += "e39pim e39rpi-hmi linux-yocto podman crun conmon netavark"
 
@@ -215,8 +223,9 @@ Still to test (bridge TODO.md phase 6, TO_STILL_TEST):
 - **SQLite and power cuts:** fine in the tests so far (Akonadi's SQLite in
   WAL mode); stop the container with SIGTERM and time (`--stop-timeout
   40`), not SIGKILL, when there's a choice.
-- **Disk space on the laptop** (`/home` nearly full): shared DL/SSTATE,
-  `rm_work`, prune dangling podman images, keep `TMPDIR` on `/home`.
+- **Build host disk space**: share `DL_DIR`/`SSTATE_DIR`, enable
+  `rm_work`, prune dangling podman images, and keep `TMPDIR` on a
+  filesystem with ample free space.
 - **Akonadi/KDE bugs** found while building the bridge and what it does
   about them: `AKONADI_BUGS.md`. Two need patched libraries (KCalendarCore,
   KIMAP), which is why the container builds them.

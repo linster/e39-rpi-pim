@@ -32,8 +32,28 @@ class GoogleLogins final : public QObject
 
 public:
     static constexpr auto AgentType = "akonadi_google_resource";
-    // libkgapi's: the resource's OAuth client (kdepim-runtime
-    // googlesettings.cpp).
+    // KDE PIM's public installed-app ("desktop") Google OAuth client, copied
+    // verbatim from kdepim-runtime's resources/google-groupware/googlesettings.cpp
+    // (GoogleSettings::clientId() / GoogleSettings::clientSecret()).
+    //
+    // Why this is NOT a private secret and why it MUST match kdepim-runtime:
+    // 1. Google OAuth 2.0 treats installed/desktop app client secrets as public
+    //    identifiers, not confidential credentials (RFC 8252 / Google's own
+    //    "OAuth 2.0 for Mobile & Desktop Apps" docs); KDE ships these exact
+    //    strings in plaintext in public kdepim-runtime source releases.
+    // 2. The bridge runs the interactive OAuth login (KGAPI2::AuthJob) because
+    //    akonadi_google_resource has no headless D-Bus entry point to start one,
+    //    then writes the resulting refresh token into QtKeychain where
+    //    akonadi_google_resource reads it. Google binds every refresh token to
+    //    the OAuth client_id that issued it, so akonadi_google_resource can ONLY
+    //    refresh access tokens obtained with the exact same client ID/secret
+    //    compiled into the resource binary.
+    // 3. Automated secret scanners (including GitHub Secret Scanning) may flag
+    //    ClientSecret below; it is KDE's public desktop client credential, not a
+    //    personal key or user token.
+    // 4. If you rebuild kdepim-runtime with your own Google Cloud OAuth client,
+    //    override these at runtime with E39PIM_GOOGLE_CLIENT_ID and
+    //    E39PIM_GOOGLE_CLIENT_SECRET.
     static constexpr auto ClientId = "554041944266.apps.googleusercontent.com";
     static constexpr auto ClientSecret = "mdT1DjzohxN3npUUzkENT0gO";
 

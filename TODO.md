@@ -5,12 +5,10 @@ Phases are in order; each ends with something that runs.
 
 Repos:
 
-- **this repo** (`~/e39-rpi-pim`): API, bridge, container.
-- **HMI** (`~/BMW/e39-rpi`): Kotlin client, repos behind the calendar
-  screens, browser for OAuth.
-- **Yocto** (`~/e39-rpi-yocto`): `meta-e39rpi-pim`. **Read-only for now**:
-  another agent is working in it. Don't change it until Stefan says so;
-  collect the needed changes in phase 5 instead.
+- **this repo** (`e39-rpi-pim`): API, bridge, container.
+- **HMI** (`e39-rpi`): Kotlin client, repos behind the calendar
+  screens, OAuth phone login.
+- **Yocto** (`e39-rpi-yocto`): `meta-e39rpi-pim`.
 
 ## Phase 0: decisions and API (done 2026-11-12)
 
@@ -117,10 +115,10 @@ Notes for later:
 - The production systemd unit needs `--tz local` too (phase 6), so
   `recurrence_text` and "the bridge's zone" are the Pi's.
 
-## Phase 3: HMI reads real data (`~/BMW/e39-rpi`)
+## Phase 3: HMI reads real data (`e39-rpi`)
 
-Branch `pim-calendar` (from `map-tile-source`, which has the gRPC client
-setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
+Originally developed on branch `pim-calendar` (from `map-tile-source`, which
+has the gRPC client setup).
 
 - [x] `makePimProtos.sh` (copy of `makeMapsProtos.sh`); generated code in
       `composeApp/src/desktopMain/java/ca/stefanm/e39pim/v1/`.
@@ -157,9 +155,9 @@ setup), in a worktree at `~/BMW/e39-rpi-pim-calendar`. Not pushed.
 
 Notes:
 
-- Gradle on this laptop: the default JDK (25.0.4.1) has a four-part version
-  that Gradle 8.9 / Kotlin can't parse; use the project's JDK:
-  `JAVA_HOME=~/.jdks/corretto-22.0.2 ./gradlew ...`.
+- Gradle / JDK: JDK 25's four-part version string isn't parsed by
+  Gradle 8.9 / Kotlin; use JDK 22 (e.g. Corretto 22) when running
+  `./gradlew`.
 - `EventSplitter.splitToMultipleEvents` builds the next day with
   `startTime.day + 1`, which breaks at the end of a month (not changed).
 
@@ -287,18 +285,21 @@ Known issues / later:
 Handover for the Yocto side: [`YOCTO_PACKAGING.md`](YOCTO_PACKAGING.md)
 (what the container needs, the layer, how to build and test, pitfalls).
 
-- [x] Yocto layer `meta-e39rpi-pim` (e39-rpi-yocto, branch
-      `claude-pim-integration`): podman from meta-virtualization, the image
-      from an OCI archive loaded on first boot, `e39pim.timer`/`.service`
-      (host network, `--tz`, the volume, journald, clean stop, CPU/IO
-      weights, memory limits). Built and tested in qemux86-64 with an
-      x86-64 image (2026-11-13).
-- [ ] Build the arm64 image (`scripts/build-container.sh --platform
-      linux/arm64`): qemu-user-static + binfmt are on the laptop now and
-      work; not built yet.
-- [ ] qemuarm64 and the Pi with the arm64 image (YOCTO_PACKAGING.md
-      "Testing" has the list): load time, first-boot order, the HMI
-      connecting, a mail account.
+- [x] Yocto layer `meta-e39rpi-pim` (e39-rpi-yocto `main`, #7): podman
+      from meta-virtualization, the image from an OCI archive loaded on
+      first boot, `e39pim.timer`/`.service` (host network, `--tz`, the
+      volume, journald, clean stop, CPU/IO weights, memory limits).
+      Built and tested in qemux86-64 with an x86-64 image (2026-11-13).
+- [x] Build the arm64 image (`scripts/build-container.sh --platform
+      linux/arm64`; README "Packaging"): `5e00b54` (2026-11-14) and
+      `d2a75f9` (2026-11-16, e39-rpi-yocto #13), about an hour each.
+- [x] qemuarm64 with the arm64 image (e39-rpi-yocto #7, #13): loaded in
+      12–14 min, first-boot notification in the HMI, the bridge up, the HMI
+      connected, the container in its own user namespace (e39pim, not hmi),
+      152 MB idle without accounts, clean stop.
+- [ ] The Pi with the arm64 image (YOCTO_PACKAGING.md "Testing" has the
+      list): load time from the SD card, first-boot order, a real account
+      (mail, CalDAV, a Google login on a phone).
 - [ ] Measure RAM (idle, during a first sync, with 1 and 2 accounts, mail
       accounts too) and CPU (startup, first sync, idle, a week query), as
       in the Yocto README's "Memory usage". Replace the estimates in this

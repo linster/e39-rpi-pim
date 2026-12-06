@@ -54,8 +54,10 @@ void GoogleLogins::startLogin(const Akonadi::AgentInstance &instance, const QStr
 
     auto account = KGAPI2::AccountPtr::create();
     account->setScopes(secrets::googleScopes());
+    const QString clientId = qEnvironmentVariable("E39PIM_GOOGLE_CLIENT_ID", QLatin1StringView(ClientId));
+    const QString clientSecret = qEnvironmentVariable("E39PIM_GOOGLE_CLIENT_SECRET", QLatin1StringView(ClientSecret));
     // Starts by itself, from the event loop: after the page is expected.
-    auto *job = new KGAPI2::AuthJob(account, QLatin1StringView(ClientId), QLatin1StringView(ClientSecret), this);
+    auto *job = new KGAPI2::AuthJob(account, clientId, clientSecret, this);
     job->setUsername(loginHint);
     login->job = job;
     connect(job, &KGAPI2::Job::finished, this, [this, id](KGAPI2::Job *job) {
