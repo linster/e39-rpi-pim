@@ -4,3 +4,9 @@
 # container").
 [%General]
 Driver=QSQLITE
+
+[QSQLITE]
+# Raise Qt QSQLITE's default 5 s busy timeout so concurrent queries during
+# initial multi-calendar sync on slow SD cards / zram wait instead of failing
+# with "database is locked" and desynchronizing Akonadi's transaction state.
+Options=QSQLITE_BUSY_TIMEOUT=30000
