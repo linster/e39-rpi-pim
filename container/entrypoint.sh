@@ -11,6 +11,20 @@ mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME
 chmod 700 "$XDG_RUNTIME_DIR"
 /usr/libexec/e39pim/keyring-init.sh
 
+# Ensure existing /data volumes (created before Options= was added to
+# /etc/xdg/akonadi/akonadiserverrc) pick up the longer SQLite busy timeout.
+akonadi_rc="$XDG_CONFIG_HOME/akonadi/akonadiserverrc"
+if [ -f "$akonadi_rc" ] && ! grep -q '^Options=' "$akonadi_rc"; then
+    if grep -q '^\[QSQLITE\]' "$akonadi_rc"; then
+        awk '
+            { print }
+            /^\[QSQLITE\]$/ && !added { print "Options=QSQLITE_BUSY_TIMEOUT=30000"; added = 1 }
+        ' "$akonadi_rc" > "$akonadi_rc.tmp" && mv "$akonadi_rc.tmp" "$akonadi_rc"
+    else
+        printf '\n[QSQLITE]\nOptions=QSQLITE_BUSY_TIMEOUT=30000\n' >> "$akonadi_rc"
+    fi
+fi
+
 # A socket path, not an abstract socket: the container shares the host's
 # network namespace (for OAuth redirects), and abstract sockets would be
 # shared with the host too.

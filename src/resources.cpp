@@ -29,7 +29,7 @@ namespace {
 // A new agent process registers its D-Bus service a little after the
 // instance is created.
 constexpr int RegistrationPollMs = 200;
-constexpr int RegistrationTimeoutMs = 20000;
+constexpr int RegistrationTimeoutMs = 45000;
 
 grpc::Status applySettings(const Akonadi::AgentInstance &instance, const QVariantMap &settings)
 {
