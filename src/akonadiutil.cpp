@@ -35,6 +35,23 @@ grpc::Status notFound(const QString &message)
     return grpc::Status(grpc::StatusCode::NOT_FOUND, message.toStdString());
 }
 
+grpc::Status readOnlyStatus()
+{
+    return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "Bridge is running in read-only mode");
+}
+
+std::optional<bool> parseBoolEnv(const QString &value)
+{
+    const QString v = value.trimmed().toLower();
+    if (v.isEmpty() || v == QLatin1StringView("0") || v == QLatin1StringView("false") || v == QLatin1StringView("no")) {
+        return false;
+    }
+    if (v == QLatin1StringView("1") || v == QLatin1StringView("true") || v == QLatin1StringView("yes")) {
+        return true;
+    }
+    return std::nullopt;
+}
+
 std::string toApiId(qint64 id)
 {
     return std::to_string(id);

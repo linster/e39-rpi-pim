@@ -16,7 +16,7 @@ class TodoService final : public QObject, public v1::TodoService::CallbackServic
     Q_OBJECT
 
 public:
-    explicit TodoService(CalendarStore &store, QObject *parent = nullptr);
+    explicit TodoService(CalendarStore &store, bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListTodos(grpc::CallbackServerContext *context,
                                         const v1::ListTodosRequest *request,
@@ -42,6 +42,7 @@ private:
     void deleteTodo(const v1::DeleteTodoRequest *request, UnaryCall call);
 
     CalendarStore &m_store;
+    bool m_readOnly = false;
 };
 
 } // namespace e39pim

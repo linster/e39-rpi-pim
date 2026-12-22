@@ -2,6 +2,7 @@
 // to the e39-rpi HMI. See README.md.
 
 #include "accountservice.h"
+#include "akonadiutil.h"
 #include "authservice.h"
 #include "calendarservice.h"
 #include "contactservice.h"
@@ -23,6 +24,7 @@
 #include <QTimer>
 
 #include <csignal>
+#include <memory>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -100,12 +102,19 @@ int main(int argc, char *argv[])
     QCommandLineOption listenOption(QStringLiteral("listen"),
                                     QStringLiteral("gRPC address to listen on (default %1, or $E39PIM_GRPC_BIND).").arg(QLatin1StringView(DefaultListen)),
                                     QStringLiteral("host:port"));
+    QCommandLineOption readOnlyOption(QStringLiteral("read-only"),
+                                      QStringLiteral("Run in read-only mode: refuse all mutation RPCs and mark collections read-only (or $E39PIM_READ_ONLY=1/true/yes)."));
+    QCommandLineOption listenReadOnlyOption(QStringLiteral("listen-readonly"),
+                                            QStringLiteral("Optional second gRPC address that always serves in read-only mode (or $E39PIM_GRPC_BIND_READONLY)."),
+                                            QStringLiteral("host:port"));
     QCommandLineOption noStartOption(QStringLiteral("no-start-akonadi"),
                                      QStringLiteral("Don't start Akonadi (or restart it when it stops); only report its state."));
     QCommandLineOption testCalendarOption(QStringLiteral("test-calendar"),
                                           QStringLiteral("Development: add an iCal file as a calendar (\"Test calendar\") once Akonadi runs."),
                                           QStringLiteral("file.ics"));
     parser.addOption(listenOption);
+    parser.addOption(readOnlyOption);
+    parser.addOption(listenReadOnlyOption);
     parser.addOption(noStartOption);
     parser.addOption(testCalendarOption);
     parser.process(app);
@@ -114,21 +123,38 @@ int main(int argc, char *argv[])
     if (listen.isEmpty()) {
         listen = qEnvironmentVariable("E39PIM_GRPC_BIND", QLatin1StringView(DefaultListen));
     }
+    const QString readOnlyEnv = qEnvironmentVariable("E39PIM_READ_ONLY").trimmed();
+    bool envReadOnly = false;
+    if (!readOnlyEnv.isEmpty()) {
+        if (const auto parsed = e39pim::parseBoolEnv(readOnlyEnv)) {
+            envReadOnly = *parsed;
+        } else {
+            qCWarning(lcMain) << "Ignoring unrecognized E39PIM_READ_ONLY value:" << readOnlyEnv << "(expected 1/true/yes or 0/false/no)";
+        }
+    }
+    const bool readOnly = parser.isSet(readOnlyOption) || envReadOnly;
+    QString listenReadOnly = parser.value(listenReadOnlyOption).trimmed();
+    if (listenReadOnly.isEmpty()) {
+        listenReadOnly = qEnvironmentVariable("E39PIM_GRPC_BIND_READONLY").trimmed();
+    }
     const bool manageAkonadi = !parser.isSet(noStartOption);
 
-    qCInfo(lcMain) << "e39pim-bridge" << E39PIM_VERSION << "starting";
+    qCInfo(lcMain) << "e39pim-bridge" << E39PIM_VERSION << "starting" << (readOnly ? "(read-only mode)" : "");
+    if (readOnly) {
+        qCInfo(lcMain) << "Read-only mode active: all mutation RPCs will be refused with FAILED_PRECONDITION";
+    }
 
-    e39pim::StatusService statusService;
+    e39pim::StatusService statusService(readOnly);
     e39pim::CalendarStore calendarStore;
-    e39pim::CalendarService calendarService(calendarStore);
-    e39pim::TodoService todoService(calendarStore);
-    e39pim::AuthService authService;
+    e39pim::CalendarService calendarService(calendarStore, readOnly);
+    e39pim::TodoService todoService(calendarStore, readOnly);
+    e39pim::AuthService authService(readOnly);
     e39pim::GoogleLogins googleLogins(authService);
-    e39pim::AccountService accountService(googleLogins);
+    e39pim::AccountService accountService(googleLogins, readOnly);
     e39pim::MailStore mailStore;
-    e39pim::MailService mailService(mailStore);
+    e39pim::MailService mailService(mailStore, readOnly);
     e39pim::ContactStore contactStore;
-    e39pim::ContactService contactService(contactStore);
+    e39pim::ContactService contactService(contactStore, readOnly);
     e39pim::GrpcServer server;
     server.addService(&statusService);
     server.addService(&calendarService);
@@ -139,6 +165,49 @@ int main(int argc, char *argv[])
     server.addService(&contactService);
     if (!server.start(listen)) {
         return 1;
+    }
+
+    // Optional second gRPC listener that always serves in read-only mode,
+    // sharing the Akonadi stores with the primary listener.
+    struct ReadOnlyEndpoint {
+        e39pim::StatusService statusService;
+        e39pim::CalendarService calendarService;
+        e39pim::TodoService todoService;
+        e39pim::AuthService authService;
+        e39pim::AccountService accountService;
+        e39pim::MailService mailService;
+        e39pim::ContactService contactService;
+        e39pim::GrpcServer server;
+
+        ReadOnlyEndpoint(e39pim::CalendarStore &calendarStore,
+                         e39pim::GoogleLogins &googleLogins,
+                         e39pim::MailStore &mailStore,
+                         e39pim::ContactStore &contactStore)
+            : statusService(true)
+            , calendarService(calendarStore, true)
+            , todoService(calendarStore, true)
+            , authService(true, false)
+            , accountService(googleLogins, true)
+            , mailService(mailStore, true)
+            , contactService(contactStore, true)
+        {
+            server.addService(&statusService);
+            server.addService(&calendarService);
+            server.addService(&todoService);
+            server.addService(&accountService);
+            server.addService(&authService);
+            server.addService(&mailService);
+            server.addService(&contactService);
+        }
+    };
+    std::unique_ptr<ReadOnlyEndpoint> readOnlyEndpoint;
+    if (!listenReadOnly.isEmpty()) {
+        readOnlyEndpoint = std::make_unique<ReadOnlyEndpoint>(calendarStore, googleLogins, mailStore, contactStore);
+        if (!readOnlyEndpoint->server.start(listenReadOnly)) {
+            return 1;
+        }
+        qCInfo(lcMain) << "Read-only listener active on" << listenReadOnly
+                       << "(all mutation RPCs on this listener will be refused with FAILED_PRECONDITION)";
     }
 
     if (const QString testCalendar = parser.value(testCalendarOption); !testCalendar.isEmpty()) {
@@ -183,13 +252,25 @@ int main(int argc, char *argv[])
     // Akonadi itself is stopped by the container's entrypoint after the
     // bridge exits (akonadictl stop), not here: the bridge may be restarted
     // on its own during development.
-    QObject::connect(&server, &e39pim::GrpcServer::stopped, &app, &QCoreApplication::quit);
+    int runningServers = readOnlyEndpoint ? 2 : 1;
+    auto onServerStopped = [&runningServers, &app] {
+        if (--runningServers == 0) {
+            app.quit();
+        }
+    };
+    QObject::connect(&server, &e39pim::GrpcServer::stopped, &app, onServerStopped);
+    if (readOnlyEndpoint) {
+        QObject::connect(&readOnlyEndpoint->server, &e39pim::GrpcServer::stopped, &app, onServerStopped);
+    }
     watchTerminationSignals(&app, [&] {
         if (shuttingDown) {
             return;
         }
         shuttingDown = true;
         server.shutdown();
+        if (readOnlyEndpoint) {
+            readOnlyEndpoint->server.shutdown();
+        }
     });
 
     return app.exec();

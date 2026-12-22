@@ -8,6 +8,7 @@
 #include <QLoggingCategory>
 
 #include <chrono>
+#include <mutex>
 
 Q_LOGGING_CATEGORY(lcGrpc, "e39pim.grpc")
 
@@ -58,6 +59,9 @@ GrpcServer::~GrpcServer()
 {
     if (m_shutdownThread.joinable()) {
         m_shutdownThread.join();
+    } else if (m_server) {
+        m_server->Shutdown(std::chrono::system_clock::now() + ShutdownGrace);
+        m_server->Wait();
     }
 }
 
@@ -70,7 +74,10 @@ bool GrpcServer::start(const QString &listenAddress)
 {
     // Lets grpcurl and similar tools list and call services without the
     // .proto files. The bridge only listens on localhost by default.
-    grpc::reflection::InitProtoReflectionServerBuilderPlugin();
+    static std::once_flag reflectionInit;
+    std::call_once(reflectionInit, [] {
+        grpc::reflection::InitProtoReflectionServerBuilderPlugin();
+    });
 
     grpc::ServerBuilder builder;
     int port = 0;

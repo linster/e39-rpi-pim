@@ -62,7 +62,7 @@ void fillTimes(Msg *out, const Occurrence &o)
     }
 }
 
-void fillOccurrence(v1::EventOccurrence *out, const Occurrence &o, const Akonadi::Collection &calendar)
+void fillOccurrence(v1::EventOccurrence *out, const Occurrence &o, const Akonadi::Collection &calendar, bool forceReadOnly)
 {
     out->set_event_id(toApiId(o.seriesItemId));
     if (o.recurring) {
@@ -75,13 +75,13 @@ void fillOccurrence(v1::EventOccurrence *out, const Occurrence &o, const Akonadi
     fillTimes(out, o);
     out->set_color_argb(incidenceColor(o.event, calendarColor(calendar)));
     out->set_recurring(o.recurring);
-    out->set_read_only(isReadOnly(calendar));
+    out->set_read_only(forceReadOnly || isReadOnly(calendar));
     out->set_revision(o.revision);
 }
 
 // `series`: the series' event when `o` is an occurrence (for the recurrence
 // fields), else o.event.
-void fillEvent(v1::Event *out, const Occurrence &o, const KCalendarCore::Event::Ptr &series, const Akonadi::Collection &calendar)
+void fillEvent(v1::Event *out, const Occurrence &o, const KCalendarCore::Event::Ptr &series, const Akonadi::Collection &calendar, bool forceReadOnly)
 {
     const auto &event = o.event;
     out->set_event_id(toApiId(o.seriesItemId));
@@ -90,7 +90,7 @@ void fillEvent(v1::Event *out, const Occurrence &o, const KCalendarCore::Event::
     }
     out->set_calendar_id(toApiId(calendar.id()));
     out->set_revision(o.revision);
-    out->set_read_only(isReadOnly(calendar));
+    out->set_read_only(forceReadOnly || isReadOnly(calendar));
     out->set_color_argb(incidenceColor(event, calendarColor(calendar)));
 
     out->set_summary(event->summary().toStdString());
@@ -154,9 +154,10 @@ KCalendarCore::Event::Ptr cloneEvent(const KCalendarCore::Incidence::Ptr &incide
 
 } // namespace
 
-CalendarService::CalendarService(CalendarStore &store, QObject *parent)
+CalendarService::CalendarService(CalendarStore &store, bool readOnly, QObject *parent)
     : QObject(parent)
     , m_store(store)
+    , m_readOnly(readOnly)
 {
     m_coalesce.setSingleShot(true);
     m_coalesce.setInterval(CoalesceMs);
@@ -187,7 +188,7 @@ grpc::ServerUnaryReactor *CalendarService::ListCalendars(grpc::CallbackServerCon
                                                          v1::ListCalendarsResponse *response)
 {
     return onQt(context, [this, response](UnaryCall call) {
-        m_store.fetchCalendars([response, call](grpc::Status status, CalendarStore::Calendars calendars) {
+        m_store.fetchCalendars([this, response, call](grpc::Status status, CalendarStore::Calendars calendars) {
             if (!status.ok()) {
                 call.finish(status);
                 return;
@@ -207,7 +208,7 @@ grpc::ServerUnaryReactor *CalendarService::ListCalendars(grpc::CallbackServerCon
                 out->set_account_id(c.resource().toStdString());
                 out->set_account_name(calendars.accountNames.value(c.resource()).toStdString());
                 out->set_color_argb(calendarColor(c));
-                out->set_read_only(isReadOnly(c));
+                out->set_read_only(m_readOnly || isReadOnly(c));
                 out->set_has_events(holdsEvents(c));
                 out->set_has_todos(holdsTodos(c));
             }
@@ -301,7 +302,7 @@ void CalendarService::listEvents(const v1::ListEventsRequest *request, v1::ListE
                 return a.occurrence.endInstant(zone) < b.occurrence.endInstant(zone);
             });
             for (const auto &entry : std::as_const(all)) {
-                fillOccurrence(response->add_occurrences(), entry.occurrence, selected.value(entry.collectionId));
+                fillOccurrence(response->add_occurrences(), entry.occurrence, selected.value(entry.collectionId), m_readOnly);
             }
             call.finish();
         });
@@ -331,7 +332,7 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
     }
     const QDateTime recurrenceId = request->has_recurrence_id() ? fromTimestamp(request->recurrence_id()) : QDateTime();
 
-    m_store.locate(*itemId, QStringLiteral("event"), [response, call, itemId = *itemId, zone = *zone, recurrenceId](grpc::Status status, CalendarStore::Located located) {
+    m_store.locate(*itemId, QStringLiteral("event"), [this, response, call, itemId = *itemId, zone = *zone, recurrenceId](grpc::Status status, CalendarStore::Located located) {
         if (!status.ok()) {
             call.finish(status);
             return;
@@ -342,7 +343,7 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
         }
         const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
         if (!recurrenceId.isValid()) {
-            fillEvent(response, wholeEvent(series, located.ref, located.ref.itemId, zone), series, located.calendar);
+            fillEvent(response, wholeEvent(series, located.ref, located.ref.itemId, zone), series, located.calendar, m_readOnly);
             call.finish();
             return;
         }
@@ -352,7 +353,7 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
             Occurrence o = singleOccurrence(exception->incidence.staticCast<KCalendarCore::Event>(), *exception, located.ref.itemId, zone);
             o.recurring = true;
             o.recurrenceId = recurrenceId;
-            fillEvent(response, o, series, located.calendar);
+            fillEvent(response, o, series, located.calendar, m_readOnly);
             call.finish();
             return;
         }
@@ -361,7 +362,7 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
             call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(itemId).arg(recurrenceId.toString(Qt::ISODate))));
             return;
         }
-        fillEvent(response, seriesOccurrence(series, located.ref, time, zone), series, located.calendar);
+        fillEvent(response, seriesOccurrence(series, located.ref, time, zone), series, located.calendar, m_readOnly);
         call.finish();
     });
 }
@@ -373,6 +374,10 @@ grpc::ServerUnaryReactor *CalendarService::CreateEvent(grpc::CallbackServerConte
                                                        v1::Event *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         createEvent(request, response, call);
     });
 }
@@ -410,9 +415,9 @@ void CalendarService::createEvent(const v1::CreateEventRequest *request, v1::Eve
             call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(calendarId)));
             return;
         }
-        m_store.create(*calendar, event, [response, call, event, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
+        m_store.create(*calendar, event, [this, response, call, event, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
             if (status.ok()) {
-                fillEvent(response, wholeEvent(event, ref, ref.itemId, zone), event, calendar);
+                fillEvent(response, wholeEvent(event, ref, ref.itemId, zone), event, calendar, m_readOnly);
             }
             call.finish(status);
         });
@@ -424,6 +429,10 @@ grpc::ServerUnaryReactor *CalendarService::UpdateEvent(grpc::CallbackServerConte
                                                        v1::Event *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         updateEvent(request, response, call);
     });
 }
@@ -481,13 +490,13 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
         auto modify = [this, response, call, calendar, zone](const IncidenceRef &target, qint64 seriesItemId, const KCalendarCore::Event::Ptr &changed,
                                                               const KCalendarCore::Event::Ptr &seriesEvent, const QDateTime &recurrenceId, qint64 revision) {
             m_store.modify(calendar.id(), target.itemId, revision, changed,
-                           [response, call, calendar, zone, seriesItemId, changed, seriesEvent, recurrenceId](grpc::Status status, IncidenceRef ref) {
+                           [this, response, call, calendar, zone, seriesItemId, changed, seriesEvent, recurrenceId](grpc::Status status, IncidenceRef ref) {
                                if (status.ok()) {
                                    Occurrence o = wholeEvent(changed, ref, seriesItemId, zone);
                                    if (recurrenceId.isValid()) {
                                        o.recurrenceId = recurrenceId;
                                    }
-                                   fillEvent(response, o, seriesEvent ? seriesEvent : changed, calendar);
+                                   fillEvent(response, o, seriesEvent ? seriesEvent : changed, calendar, m_readOnly);
                                }
                                call.finish(status);
                            });
@@ -550,12 +559,12 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
             call.finish(status);
             return;
         }
-        m_store.create(calendar, exception, [response, call, calendar, zone, seriesId, exception, series, recurrenceId](grpc::Status status, IncidenceRef ref) {
+        m_store.create(calendar, exception, [this, response, call, calendar, zone, seriesId, exception, series, recurrenceId](grpc::Status status, IncidenceRef ref) {
             if (status.ok()) {
                 Occurrence o = singleOccurrence(exception, ref, seriesId, zone);
                 o.recurring = true;
                 o.recurrenceId = recurrenceId;
-                fillEvent(response, o, series, calendar);
+                fillEvent(response, o, series, calendar, m_readOnly);
             }
             call.finish(status);
         });
@@ -567,6 +576,10 @@ grpc::ServerUnaryReactor *CalendarService::DeleteEvent(grpc::CallbackServerConte
                                                        google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         deleteEvent(request, call);
     });
 }

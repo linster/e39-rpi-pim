@@ -25,6 +25,11 @@ grpc::Status akonadiAvailable();
 grpc::Status jobStatus(KJob *job);
 grpc::Status invalidArgument(const QString &message);
 grpc::Status notFound(const QString &message);
+// FAILED_PRECONDITION for mutation RPCs in global read-only mode.
+grpc::Status readOnlyStatus();
+// Parses a boolean env var ("1"/"true"/"yes" -> true, "0"/"false"/"no"/"" ->
+// false, case-insensitive; anything else -> nullopt).
+std::optional<bool> parseBoolEnv(const QString &value);
 
 // Akonadi IDs (item, collection) <-> API IDs.
 std::string toApiId(qint64 id);

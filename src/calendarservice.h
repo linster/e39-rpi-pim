@@ -19,7 +19,7 @@ class CalendarService final : public QObject, public v1::CalendarService::Callba
     Q_OBJECT
 
 public:
-    explicit CalendarService(CalendarStore &store, QObject *parent = nullptr);
+    explicit CalendarService(CalendarStore &store, bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListCalendars(grpc::CallbackServerContext *context,
                                             const v1::ListCalendarsRequest *request,
@@ -58,6 +58,7 @@ private:
     void flushNotices();
 
     CalendarStore &m_store;
+    bool m_readOnly = false;
 
     std::set<StreamWriter<v1::ChangeNotice> *> m_watchers;
     QTimer m_coalesce;

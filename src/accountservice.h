@@ -28,7 +28,7 @@ class AccountService final : public QObject, public v1::AccountService::Callback
 public:
     static constexpr auto DavAgentType = "akonadi_davgroupware_resource";
 
-    explicit AccountService(GoogleLogins &googleLogins, QObject *parent = nullptr);
+    explicit AccountService(GoogleLogins &googleLogins, bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListAccounts(grpc::CallbackServerContext *context,
                                            const v1::ListAccountsRequest *request,
@@ -89,6 +89,7 @@ private:
     void broadcast();
 
     GoogleLogins &m_googleLogins;
+    bool m_readOnly = false;
     QNetworkAccessManager *m_network;
     MailDiscovery *m_mailDiscovery;
     // Last error each account reported (AgentManager::instanceError), until

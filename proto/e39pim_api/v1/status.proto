@@ -43,6 +43,10 @@ message BridgeStatus {
   string qt_version = 6;
   // Akonadi's database driver, e.g. "QSQLITE".
   string database_driver = 7;
+  // True when this listener is running in read-only mode (--read-only /
+  // E39PIM_READ_ONLY, or --listen-readonly / E39PIM_GRPC_BIND_READONLY):
+  // every mutation RPC is refused with FAILED_PRECONDITION.
+  bool read_only = 8;
 }
 
 message GetStatusRequest {}

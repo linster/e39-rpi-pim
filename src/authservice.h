@@ -32,7 +32,7 @@ public:
     static constexpr auto DBusService = "ca.stefanm.e39pim";
     static constexpr auto DBusPath = "/AuthRequests";
 
-    explicit AuthService(QObject *parent = nullptr);
+    explicit AuthService(bool readOnly = false, bool registerHandlers = true, QObject *parent = nullptr);
     ~AuthService() override;
 
     grpc::ServerWriteReactor<v1::AuthEvent> *WatchAuthRequests(grpc::CallbackServerContext *context,
@@ -84,6 +84,8 @@ private:
     void showUrl(const QUrl &url, bool matchExpected);
     void broadcast(const v1::AuthEvent &event);
 
+    bool m_readOnly = false;
+    bool m_registeredHandlers = false;
     std::deque<Expected> m_expected;
     QHash<QString, Open> m_open;
     // In the order they were opened, for new watchers.

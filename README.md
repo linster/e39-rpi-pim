@@ -801,6 +801,18 @@ host user. Extra arguments go to ctest (`scripts/test.sh -R occurrences`).
   bodies from the server), sending through the account's SMTP login with
   the copy in its Sent folder on the server, removing everything.
 
+- `tests/readonly_cli_test.cpp`: `parseBoolEnv()`, CLI `--read-only`,
+  `E39PIM_READ_ONLY`, `--listen-readonly` / `E39PIM_GRPC_BIND_READONLY`,
+  `BridgeStatus.read_only`, and all 22 mutation RPCs returning
+  `FAILED_PRECONDITION` without Akonadi running.
+- `tests/readonly_test.cpp` (`akonadi-sqlite-readonly_test`): read-only mode
+  against an isolated Akonadi with writable calendar, address book and maildir
+  accounts: read & watch RPCs succeed, `read_only = true` is reported on
+  `BridgeStatus`, `Calendar`, `EventOccurrence`, `Event`, `Todo`, `AddressBook`
+  and `MailFolder`, `GetMessage`/`GetMessageHtml` with `mark_seen = true` leave
+  messages unread, and all 22 mutation RPCs are refused with
+  `FAILED_PRECONDITION`.
+
 `testdata/README.md` lists what's in the calendar. Its time zones (Phoenix,
 Tokyo) have had the same rules for decades, so tzdata updates don't break
 the tests: America/Edmonton was used first, until tzdata 2026f put Alberta
@@ -815,7 +827,13 @@ on permanent UTC-6.
 - The bridge starts Akonadi (`Akonadi::ServerManager::start()`) and starts
   it again 5 s after it stops on its own; `--no-start-akonadi` turns that
   off. Options: `--listen host:port` / `$E39PIM_GRPC_BIND` (default
-  `127.0.0.1:50052`).
+  `127.0.0.1:50052`), `--read-only` / `$E39PIM_READ_ONLY` (`1`/`true`/`yes`
+  blocks all mutation RPCs with `FAILED_PRECONDITION`, prevents
+  `GetMessage`/`GetMessageHtml` from marking messages seen, and reports
+  `read_only = true` on `BridgeStatus` and collection/item responses), and
+  `--listen-readonly host:port` / `$E39PIM_GRPC_BIND_READONLY` (an optional
+  second gRPC listener that always serves in read-only mode alongside the
+  primary listener).
 - On SIGTERM: the bridge stops gRPC (open streams get 2 s, then are
   cancelled) and exits; the entrypoint then runs `akonadictl stop`, waits
   for Akonadi to exit, and stops D-Bus.
