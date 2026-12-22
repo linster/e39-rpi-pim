@@ -264,6 +264,11 @@ v1::MailFolderRole MailStore::roleOf(const Akonadi::Collection &collection, cons
     return names.value(name, v1::MAIL_FOLDER_ROLE_OTHER);
 }
 
+void MailStore::invalidateFolders()
+{
+    m_foldersLoaded = false;
+}
+
 void MailStore::loadFolders(std::function<void(grpc::Status)> done)
 {
     if (m_foldersLoaded && !m_folderReload.isActive()) {
@@ -384,6 +389,7 @@ void MailStore::rebuildFolders(const Akonadi::Collection::List &collections)
             proto.set_total_count(std::max<qint64>(0, collection.statistics().count()));
             proto.set_holds_messages(holdsMail(collection));
             proto.set_read_only(!(collection.rights() & Akonadi::Collection::CanCreateItem));
+            proto.set_sync_enabled(collection.shouldList(Akonadi::Collection::ListSync));
             // The quiet time starts when a folder is first seen.
             if (!m_lastActivity.contains(id)) {
                 m_lastActivity.insert(id, QDateTime::currentMSecsSinceEpoch());

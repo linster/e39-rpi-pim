@@ -127,11 +127,12 @@ void verifyAll22MutationRpcsBlocked(quint16 port)
     auto accounts = v1::AccountService::NewStub(channel);
     auto auth = v1::AuthService::NewStub(channel);
 
-    // Mail (4)
+    // Mail (5)
     expectReadOnlyFailure(mail.get(), &v1::MailService::Stub::SetMessageFlags, "SetMessageFlags");
     expectReadOnlyFailure(mail.get(), &v1::MailService::Stub::MoveMessages, "MoveMessages");
     expectReadOnlyFailure(mail.get(), &v1::MailService::Stub::TrashMessages, "TrashMessages");
     expectReadOnlyFailure(mail.get(), &v1::MailService::Stub::SendMessage, "SendMessage");
+    expectReadOnlyFailure(mail.get(), &v1::MailService::Stub::SetFolderSync, "SetFolderSync");
 
     // Calendar (3)
     expectReadOnlyFailure(cal.get(), &v1::CalendarService::Stub::CreateEvent, "CreateEvent");

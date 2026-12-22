@@ -76,11 +76,19 @@ public:
                                              v1::ListMessagesResponse *response) override;
     grpc::ServerWriteReactor<v1::MailNotice> *WatchMail(grpc::CallbackServerContext *context,
                                                        const v1::WatchMailRequest *request) override;
+    grpc::ServerUnaryReactor *SetFolderSync(grpc::CallbackServerContext *context,
+                                            const v1::SetFolderSyncRequest *request,
+                                            v1::SetFolderSyncResponse *response) override;
+    grpc::ServerUnaryReactor *SyncFolder(grpc::CallbackServerContext *context,
+                                         const v1::SyncFolderRequest *request,
+                                         google::protobuf::Empty *response) override;
 
 private:
     using ItemsDone = std::function<void(grpc::Status, Akonadi::Item::List)>;
 
     void listMessages(const v1::ListMessagesRequest *request, v1::ListMessagesResponse *response, UnaryCall call);
+    void setFolderSync(const v1::SetFolderSyncRequest *request, v1::SetFolderSyncResponse *response, UnaryCall call);
+    void syncFolder(const v1::SyncFolderRequest *request, UnaryCall call);
     // GetMessage and GetMessageHtml (html: where the HTML body goes, or
     // null).
     void getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, std::string *html, UnaryCall call);

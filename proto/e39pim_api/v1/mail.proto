@@ -62,6 +62,16 @@ service MailService {
   // is `ready`. Bursts (a sync bringing hundreds of messages) are
   // coalesced.
   rpc WatchMail(WatchMailRequest) returns (stream MailNotice);
+  // Controls which folders Akonadi syncs (per-collection ListSync + enabled).
+  // When account_id is non-empty, enables ONLY folder_ids on that account and
+  // disables all other message-holding folders on that account so Akonadi
+  // never wastes RAM/disk syncing unwanted folders (e.g. [Gmail]/All Mail).
+  // When account_id is empty, toggles folder_ids to `enabled`.
+  // Mutation RPC: refused with FAILED_PRECONDITION in read-only mode.
+  rpc SetFolderSync(SetFolderSyncRequest) returns (SetFolderSyncResponse);
+  // Triggers an immediate Akonadi sync of a single folder (without waiting for
+  // other folders on the account). Allowed in read-only mode (like SyncNow).
+  rpc SyncFolder(SyncFolderRequest) returns (google.protobuf.Empty);
 }
 
 enum MailFolderRole {
@@ -92,6 +102,8 @@ message MailFolder {
   // False for folders that only group others (IMAP \Noselect).
   bool holds_messages = 10;
   bool read_only = 11;
+  // True when Akonadi syncs this folder (Collection::shouldList(ListSync)).
+  bool sync_enabled = 12;
 }
 
 message MailAddress {
@@ -230,6 +242,27 @@ message SearchMessagesRequest {
 }
 
 message WatchMailRequest {}
+
+message SetFolderSyncRequest {
+  // Optional: when non-empty, configures the exact sync allowlist for this
+  // account (enables folder_ids, disables all other message-holding folders
+  // of this account). When empty, toggles folder_ids to `enabled`.
+  string account_id = 1;
+  repeated string folder_ids = 2;
+  // Used when account_id is empty.
+  bool enabled = 3;
+  // When true, immediately calls synchronizeCollection on enabled folders.
+  bool sync_now = 4;
+}
+
+message SetFolderSyncResponse {
+  int32 enabled_count = 1;
+  int32 disabled_count = 2;
+}
+
+message SyncFolderRequest {
+  string folder_id = 1;
+}
 
 message MailNotice {
   oneof notice {

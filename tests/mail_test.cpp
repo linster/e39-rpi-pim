@@ -634,6 +634,45 @@ private Q_SLOTS:
         QCOMPARE(m.attachments_size(), 1);
         QCOMPARE(m.attachments(0).mime_type(), "message/rfc822");
     }
+
+    void setFolderSyncAndSyncFolder()
+    {
+        const std::string workId = m_folderIds.value(QStringLiteral("Work"));
+        const std::string inboxId = m_folderIds.value(QStringLiteral("inbox"));
+        QVERIFY(!workId.empty() && !inboxId.empty());
+
+        // Account-scoped allowlist: enable ONLY "Work", disable all other folders on this account.
+        v1::SetFolderSyncRequest allowReq;
+        allowReq.set_account_id(m_account.identifier().toStdString());
+        allowReq.add_folder_ids(workId);
+        allowReq.set_sync_now(true);
+        auto [st, allowResp] = call(m_bridge.mail.get(), &Mail::SetFolderSync, allowReq);
+        QVERIFY2(st.ok(), st.error_message().c_str());
+        QCOMPARE(allowResp.enabled_count(), 1);
+        QVERIFY(allowResp.disabled_count() >= 1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(folder("Work") && folder("Work")->sync_enabled(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(folder("inbox") && !folder("inbox")->sync_enabled(), 5000);
+
+        // Toggle inbox back on individually.
+        v1::SetFolderSyncRequest toggleReq;
+        toggleReq.add_folder_ids(inboxId);
+        toggleReq.set_enabled(true);
+        auto [st2, toggleResp] = call(m_bridge.mail.get(), &Mail::SetFolderSync, toggleReq);
+        QVERIFY2(st2.ok(), st2.error_message().c_str());
+        QCOMPARE(toggleResp.enabled_count(), 1);
+        QCOMPARE(toggleResp.disabled_count(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(folder("inbox") && folder("inbox")->sync_enabled(), 5000);
+
+        // SyncFolder succeeds on a valid folder and returns NOT_FOUND on an unknown id.
+        v1::SyncFolderRequest syncReq;
+        syncReq.set_folder_id(workId);
+        auto [st3, _] = call(m_bridge.mail.get(), &Mail::SyncFolder, syncReq);
+        QVERIFY2(st3.ok(), st3.error_message().c_str());
+
+        syncReq.set_folder_id("999999");
+        QCOMPARE(call(m_bridge.mail.get(), &Mail::SyncFolder, syncReq).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
 };
 
 QTEST_MAIN(MailTest)

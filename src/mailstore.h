@@ -64,6 +64,9 @@ public:
 
     // Loads the folder list if needed, then calls done.
     void loadFolders(std::function<void(grpc::Status)> done);
+    // Forces a fresh CollectionFetchJob on the next loadFolders() call (e.g.
+    // immediately after SetFolderSync modifies collection sync preferences).
+    void invalidateFolders();
     // After loadFolders(): in API order (per account, inbox first, then
     // depth-first by name). Empty accountId = all.
     QList<v1::MailFolder> folders(const QString &accountId = {}) const;
