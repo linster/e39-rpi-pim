@@ -104,6 +104,10 @@ message MailFolder {
   bool read_only = 11;
   // True when Akonadi syncs this folder (Collection::shouldList(ListSync)).
   bool sync_enabled = 12;
+  // True when the owning account agent is currently syncing this folder.
+  bool syncing = 13;
+  // 0 .. 100 while syncing is true, else 0.
+  int32 sync_progress_percent = 14;
 }
 
 message MailAddress {

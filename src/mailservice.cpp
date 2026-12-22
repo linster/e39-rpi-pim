@@ -193,11 +193,21 @@ grpc::ServerUnaryReactor *MailService::ListMailFolders(grpc::CallbackServerConte
         }
         m_store.loadFolders([this, request, response, call](grpc::Status status) {
             if (status.ok()) {
+                auto *agents = Akonadi::AgentManager::self();
                 for (const auto &folder : m_store.folders(QString::fromStdString(request->account_id()))) {
                     auto *out = response->add_folders();
                     *out = folder;
                     if (m_readOnly) {
                         out->set_read_only(true);
+                    }
+                    const auto agent = agents->instance(QString::fromStdString(folder.account_id()));
+                    if (agent.isValid() && agent.status() == Akonadi::AgentInstance::Running) {
+                        const QString msg = agent.statusMessage();
+                        const QString quoted = QStringLiteral("'%1'").arg(QString::fromStdString(folder.name()));
+                        if (msg.contains(quoted, Qt::CaseInsensitive)) {
+                            out->set_syncing(true);
+                            out->set_sync_progress_percent(std::clamp(agent.progress(), 0, 100));
+                        }
                     }
                 }
             }
@@ -1093,12 +1103,44 @@ void MailService::setFolderSync(const v1::SetFolderSyncRequest *request, v1::Set
         response->set_enabled_count(enabledCount);
         response->set_disabled_count(disabledCount);
 
-        auto finishAndSync = [this, request, call, enabledTargets](grpc::Status st) {
+        auto finishAndSync = [this, request, call, enabledTargets, accountId, disabledCount](grpc::Status st) {
             m_store.invalidateFolders();
-            if (st.ok() && request->sync_now()) {
+            if (st.ok()) {
                 auto *agents = Akonadi::AgentManager::self();
-                for (const auto &col : enabledTargets) {
-                    agents->synchronizeCollection(col);
+                // If folders were disabled, abort any in-flight sync (e.g. a huge Inbox
+                // sync already queued before SetFolderSync) and restart the resource so
+                // stale tasks are flushed from Akonadi's agent queue.
+                bool restartedAgent = false;
+                if (disabledCount > 0) {
+                    QSet<QString> affectedAccounts;
+                    if (!accountId.isEmpty()) {
+                        affectedAccounts.insert(accountId);
+                    } else {
+                        for (const auto &col : enabledTargets) {
+                            affectedAccounts.insert(col.resource());
+                        }
+                    }
+                    for (const QString &acc : affectedAccounts) {
+                        const auto inst = agents->instance(acc);
+                        if (inst.isValid()) {
+                            inst.abortCurrentTask();
+                            inst.restart();
+                            restartedAgent = true;
+                        }
+                    }
+                }
+                if (request->sync_now() && !enabledTargets.isEmpty()) {
+                    auto triggerSync = [enabledTargets] {
+                        auto *mgr = Akonadi::AgentManager::self();
+                        for (const auto &col : enabledTargets) {
+                            mgr->synchronizeCollection(col);
+                        }
+                    };
+                    if (restartedAgent) {
+                        QTimer::singleShot(1500, this, triggerSync);
+                    } else {
+                        triggerSync();
+                    }
                 }
             }
             call.finish(st);
