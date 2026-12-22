@@ -18,7 +18,7 @@ class ContactService final : public QObject, public v1::ContactService::Callback
     Q_OBJECT
 
 public:
-    explicit ContactService(ContactStore &store, QObject *parent = nullptr);
+    explicit ContactService(ContactStore &store, bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListAddressBooks(grpc::CallbackServerContext *context,
                                                const v1::ListAddressBooksRequest *request,
@@ -57,6 +57,7 @@ private:
     void flushNotices();
 
     ContactStore &m_store;
+    bool m_readOnly = false;
     std::set<StreamWriter<v1::ContactNotice> *> m_watchers;
     QTimer m_coalesce;
     bool m_addressBooksChanged = false;

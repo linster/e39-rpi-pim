@@ -33,9 +33,14 @@ QString redirectPrefix(const QUrl &url)
 
 } // namespace
 
-AuthService::AuthService(QObject *parent)
+AuthService::AuthService(bool readOnly, bool registerHandlers, QObject *parent)
     : QObject(parent)
+    , m_readOnly(readOnly)
+    , m_registeredHandlers(registerHandlers)
 {
+    if (!registerHandlers) {
+        return;
+    }
     QDesktopServices::setUrlHandler(QStringLiteral("http"), this, "openUrl");
     QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "openUrl");
 
@@ -49,8 +54,10 @@ AuthService::AuthService(QObject *parent)
 
 AuthService::~AuthService()
 {
-    QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
-    QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+    if (m_registeredHandlers) {
+        QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+    }
 }
 
 int AuthService::expectPage(const QString &accountId,
@@ -174,6 +181,10 @@ grpc::ServerUnaryReactor *AuthService::CancelAuth(grpc::CallbackServerContext *c
                                                   google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         const QString id = QString::fromStdString(request->id());
         const auto it = m_open.constFind(id);
         if (it == m_open.cend()) {

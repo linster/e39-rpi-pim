@@ -14,6 +14,7 @@
 #include "mailservice.h"
 #include "mailstore.h"
 #include "resources.h"
+#include "statusservice.h"
 #include "todoservice.h"
 
 #include <Akonadi/ResourceSynchronizationJob>
@@ -141,7 +142,7 @@ class TestBridge
 public:
     // In initTestCase(): QVERIFY(bridge.start(QStringLiteral("Name"))).
     // The resource is named `name` so tests in one Akonadi don't share it.
-    bool start(const QString &name)
+    bool start(const QString &name, bool readOnly = false)
     {
         if (!QTest::qWaitFor([] { return Akonadi::ServerManager::isRunning(); }, AkonadiTimeoutMs)) {
             qWarning() << "Akonadi didn't start";
@@ -173,17 +174,19 @@ public:
             return false;
         }
 
+        statusService = std::make_unique<StatusService>(readOnly);
         store = std::make_unique<CalendarStore>();
-        calendarService = std::make_unique<CalendarService>(*store);
-        todoService = std::make_unique<TodoService>(*store);
-        authService = std::make_unique<AuthService>();
+        calendarService = std::make_unique<CalendarService>(*store, readOnly);
+        todoService = std::make_unique<TodoService>(*store, readOnly);
+        authService = std::make_unique<AuthService>(readOnly);
         googleLogins = std::make_unique<GoogleLogins>(*authService);
-        accountService = std::make_unique<AccountService>(*googleLogins);
+        accountService = std::make_unique<AccountService>(*googleLogins, readOnly);
         mailStore = std::make_unique<MailStore>();
-        mailService = std::make_unique<MailService>(*mailStore);
+        mailService = std::make_unique<MailService>(*mailStore, readOnly);
         contactStore = std::make_unique<ContactStore>();
-        contactService = std::make_unique<ContactService>(*contactStore);
+        contactService = std::make_unique<ContactService>(*contactStore, readOnly);
         server = std::make_unique<GrpcServer>();
+        server->addService(statusService.get());
         server->addService(calendarService.get());
         server->addService(todoService.get());
         server->addService(accountService.get());
@@ -194,6 +197,7 @@ public:
             return false;
         }
         auto channel = grpc::CreateChannel("127.0.0.1:" + std::to_string(server->port()), grpc::InsecureChannelCredentials());
+        this->status = v1::StatusService::NewStub(channel);
         calendars = v1::CalendarService::NewStub(channel);
         todos = v1::TodoService::NewStub(channel);
         accounts = v1::AccountService::NewStub(channel);
@@ -227,6 +231,7 @@ public:
     }
 
     Akonadi::AgentInstance resource;
+    std::unique_ptr<StatusService> statusService;
     std::unique_ptr<CalendarStore> store;
     std::unique_ptr<CalendarService> calendarService;
     std::unique_ptr<TodoService> todoService;
@@ -238,6 +243,7 @@ public:
     std::unique_ptr<ContactStore> contactStore;
     std::unique_ptr<ContactService> contactService;
     std::unique_ptr<GrpcServer> server;
+    std::unique_ptr<v1::StatusService::Stub> status;
     std::unique_ptr<v1::CalendarService::Stub> calendars;
     std::unique_ptr<v1::TodoService::Stub> todos;
     std::unique_ptr<v1::AccountService::Stub> accounts;

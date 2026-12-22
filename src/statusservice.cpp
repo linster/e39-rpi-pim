@@ -40,8 +40,9 @@ QString databaseDriver()
 
 } // namespace
 
-StatusService::StatusService(QObject *parent)
+StatusService::StatusService(bool readOnly, QObject *parent)
     : QObject(parent)
+    , m_readOnly(readOnly)
 {
     // Use the state the signal carries: by the time we read it again it may
     // have moved on (STARTING would never be seen).
@@ -69,6 +70,7 @@ v1::BridgeStatus StatusService::statusFor(Akonadi::ServerManager::State state) c
     status.set_frameworks_version(KCoreAddons::versionString().toStdString());
     status.set_qt_version(qVersion());
     status.set_database_driver(databaseDriver().toStdString());
+    status.set_read_only(m_readOnly);
     return status;
 }
 

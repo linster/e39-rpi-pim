@@ -45,7 +45,7 @@ public:
     static constexpr int CoalesceMs = 300;
     static constexpr auto DispatcherAgentType = "akonadi_maildispatcher_agent";
 
-    explicit MailService(MailStore &store, QObject *parent = nullptr);
+    explicit MailService(MailStore &store, bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *ListMailFolders(grpc::CallbackServerContext *context,
                                               const v1::ListMailFoldersRequest *request,
@@ -109,6 +109,7 @@ private:
     void broadcast(const v1::MailNotice &notice);
 
     MailStore &m_store;
+    bool m_readOnly = false;
     MailFilterStandIn *m_filterStandIn;
     QTimer m_coalesce;
     bool m_foldersChanged = false;

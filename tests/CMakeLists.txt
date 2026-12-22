@@ -32,6 +32,13 @@ ecm_add_test(maildiscovery_test.cpp
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 
+ecm_add_test(readonly_cli_test.cpp
+    TEST_NAME readonly_cli_test
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
+)
+target_compile_definitions(readonly_cli_test PRIVATE E39PIM_BRIDGE_BIN="$<TARGET_FILE:e39pim-bridge>")
+add_dependencies(readonly_cli_test e39pim-bridge)
+
 # Checks the patched KCalendarCore (container/patches) is the one in use.
 ecm_add_test(vtimezone_test.cpp
     TEST_NAME vtimezone_test
@@ -90,3 +97,10 @@ add_akonadi_isolated_test(
     LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network
 )
 target_compile_definitions(mailaccounts_test PRIVATE E39PIM_TESTDATA="${TESTDATA}" E39PIM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+add_akonadi_isolated_test(
+    SOURCE readonly_test.cpp
+    BACKENDS sqlite
+    LINK_LIBRARIES e39pim_core Qt6::Test
+)
+target_compile_definitions(readonly_test PRIVATE E39PIM_TESTDATA="${TESTDATA}")

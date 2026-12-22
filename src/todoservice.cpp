@@ -21,12 +21,12 @@ grpc::Status failedPrecondition(const QString &message)
     return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, message.toStdString());
 }
 
-void fillTodo(v1::Todo *out, const KCalendarCore::Todo::Ptr &todo, const IncidenceRef &ref, const Akonadi::Collection &calendar, const QTimeZone &zone)
+void fillTodo(v1::Todo *out, const KCalendarCore::Todo::Ptr &todo, const IncidenceRef &ref, const Akonadi::Collection &calendar, const QTimeZone &zone, bool forceReadOnly)
 {
     out->set_todo_id(toApiId(ref.itemId));
     out->set_calendar_id(toApiId(calendar.id()));
     out->set_revision(ref.revision);
-    out->set_read_only(isReadOnly(calendar));
+    out->set_read_only(forceReadOnly || isReadOnly(calendar));
     out->set_color_argb(incidenceColor(todo, calendarColor(calendar)));
     out->set_recurring(todo->recurs());
     if (todo->completed().isValid()) {
@@ -65,9 +65,10 @@ KCalendarCore::Todo::Ptr cloneTodo(const KCalendarCore::Incidence::Ptr &incidenc
 
 } // namespace
 
-TodoService::TodoService(CalendarStore &store, QObject *parent)
+TodoService::TodoService(CalendarStore &store, bool readOnly, QObject *parent)
     : QObject(parent)
     , m_store(store)
+    , m_readOnly(readOnly)
 {
 }
 
@@ -155,7 +156,7 @@ void TodoService::listTodos(const v1::ListTodosRequest *request, v1::ListTodosRe
                 return QString::localeAwareCompare(a.todo->summary(), b.todo->summary()) < 0;
             });
             for (const auto &entry : std::as_const(all)) {
-                fillTodo(response->add_todos(), entry.todo, entry.ref, selected.value(entry.collectionId), zone);
+                fillTodo(response->add_todos(), entry.todo, entry.ref, selected.value(entry.collectionId), zone, m_readOnly);
             }
             call.finish();
         });
@@ -165,6 +166,10 @@ void TodoService::listTodos(const v1::ListTodosRequest *request, v1::ListTodosRe
 grpc::ServerUnaryReactor *TodoService::CreateTodo(grpc::CallbackServerContext *context, const v1::CreateTodoRequest *request, v1::Todo *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         createTodo(request, response, call);
     });
 }
@@ -201,9 +206,9 @@ void TodoService::createTodo(const v1::CreateTodoRequest *request, v1::Todo *res
             call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(calendarId)));
             return;
         }
-        m_store.create(*calendar, todo, [response, call, todo, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
+        m_store.create(*calendar, todo, [this, response, call, todo, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
             if (status.ok()) {
-                fillTodo(response, todo, ref, calendar, zone);
+                fillTodo(response, todo, ref, calendar, zone, m_readOnly);
             }
             call.finish(status);
         });
@@ -213,6 +218,10 @@ void TodoService::createTodo(const v1::CreateTodoRequest *request, v1::Todo *res
 grpc::ServerUnaryReactor *TodoService::UpdateTodo(grpc::CallbackServerContext *context, const v1::UpdateTodoRequest *request, v1::Todo *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         grpc::Status error;
         const auto fields = todoFields(request->update_mask(), &error);
         if (!fields) {
@@ -226,6 +235,10 @@ grpc::ServerUnaryReactor *TodoService::UpdateTodo(grpc::CallbackServerContext *c
 grpc::ServerUnaryReactor *TodoService::SetTodoCompleted(grpc::CallbackServerContext *context, const v1::SetTodoCompletedRequest *request, v1::Todo *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         v1::Todo in;
         in.set_completed(request->completed());
         TodoFields fields;
@@ -265,9 +278,9 @@ void TodoService::changeTodo(const std::string &todoId, qint64 revision, const v
             return;
         }
         m_store.modify(located.calendar.id(), located.ref.itemId, revision, changed,
-                       [response, call, changed, calendar = located.calendar, zone](grpc::Status status, IncidenceRef ref) {
+                       [this, response, call, changed, calendar = located.calendar, zone](grpc::Status status, IncidenceRef ref) {
                            if (status.ok()) {
-                               fillTodo(response, changed, ref, calendar, zone);
+                               fillTodo(response, changed, ref, calendar, zone, m_readOnly);
                            }
                            call.finish(status);
                        });
@@ -277,6 +290,10 @@ void TodoService::changeTodo(const std::string &todoId, qint64 revision, const v
 grpc::ServerUnaryReactor *TodoService::DeleteTodo(grpc::CallbackServerContext *context, const v1::DeleteTodoRequest *request, google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         deleteTodo(request, call);
     });
 }

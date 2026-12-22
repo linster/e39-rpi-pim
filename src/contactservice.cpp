@@ -42,9 +42,10 @@ grpc::Status addressBookFilter(const ContactStore &store, const std::string &id,
 
 } // namespace
 
-ContactService::ContactService(ContactStore &store, QObject *parent)
+ContactService::ContactService(ContactStore &store, bool readOnly, QObject *parent)
     : QObject(parent)
     , m_store(store)
+    , m_readOnly(readOnly)
 {
     m_coalesce.setSingleShot(true);
     m_coalesce.setInterval(CoalesceMs);
@@ -81,7 +82,11 @@ grpc::ServerUnaryReactor *ContactService::ListAddressBooks(grpc::CallbackServerC
     return onQt(context, [this, response](UnaryCall call) {
         whenLoaded(call, [this, response, call] {
             for (const auto &book : m_store.addressBooks()) {
-                *response->add_address_books() = book;
+                auto *out = response->add_address_books();
+                *out = book;
+                if (m_readOnly) {
+                    out->set_read_only(true);
+                }
             }
             call.finish();
         });
@@ -252,6 +257,10 @@ grpc::ServerUnaryReactor *ContactService::CreateContact(grpc::CallbackServerCont
                                                         v1::Contact *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         whenLoaded(call, [this, request, response, call] {
             qint64 book = -1;
             if (request->address_book_id().empty()) {
@@ -289,6 +298,10 @@ grpc::ServerUnaryReactor *ContactService::UpdateContact(grpc::CallbackServerCont
                                                         v1::Contact *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         if (request->revision() < 0) {
             call.finish(invalidArgument(QStringLiteral("revision can't be negative")));
             return;
@@ -318,6 +331,10 @@ grpc::ServerUnaryReactor *ContactService::DeleteContact(grpc::CallbackServerCont
                                                         google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         if (request->revision() < 0) {
             call.finish(invalidArgument(QStringLiteral("revision can't be negative")));
             return;

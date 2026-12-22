@@ -123,10 +123,11 @@ void MailFilterStandIn::filterItem(qlonglong item, int filterSet, const QString 
     qCDebug(lcMail) << "No filters for" << item << "(set" << filterSet << ")";
 }
 
-MailService::MailService(MailStore &store, QObject *parent)
+MailService::MailService(MailStore &store, bool readOnly, QObject *parent)
     : QObject(parent)
     , m_store(store)
-    , m_filterStandIn(new MailFilterStandIn(this))
+    , m_readOnly(readOnly)
+    , m_filterStandIn(readOnly ? nullptr : new MailFilterStandIn(this))
 {
     m_coalesce.setSingleShot(true);
     m_coalesce.setInterval(CoalesceMs);
@@ -152,15 +153,17 @@ MailService::MailService(MailStore &store, QObject *parent)
     connect(&m_store, &MailStore::sent, this, [this](const QString &messageId, const QString &subject) {
         // Flag what this replied to / forwarded.
         const AfterSend after = m_afterSend.take(messageId);
-        auto flag = [this](qint64 itemId, const char *f) {
-            if (itemId < 0) {
-                return;
-            }
-            Akonadi::Item item(itemId);
-            changeFlags({item}, {QByteArray(f)}, {}, [](grpc::Status) {});
-        };
-        flag(after.repliedTo, Akonadi::MessageFlags::Answered);
-        flag(after.forwarded, Akonadi::MessageFlags::Forwarded);
+        if (!m_readOnly) {
+            auto flag = [this](qint64 itemId, const char *f) {
+                if (itemId < 0) {
+                    return;
+                }
+                Akonadi::Item item(itemId);
+                changeFlags({item}, {QByteArray(f)}, {}, [](grpc::Status) {});
+            };
+            flag(after.repliedTo, Akonadi::MessageFlags::Answered);
+            flag(after.forwarded, Akonadi::MessageFlags::Forwarded);
+        }
         v1::MailNotice notice;
         notice.mutable_sent()->set_outbox_message_id(messageId.toStdString());
         notice.mutable_sent()->set_subject(subject.toStdString());
@@ -190,7 +193,11 @@ grpc::ServerUnaryReactor *MailService::ListMailFolders(grpc::CallbackServerConte
         m_store.loadFolders([this, request, response, call](grpc::Status status) {
             if (status.ok()) {
                 for (const auto &folder : m_store.folders(QString::fromStdString(request->account_id()))) {
-                    *response->add_folders() = folder;
+                    auto *out = response->add_folders();
+                    *out = folder;
+                    if (m_readOnly) {
+                        out->set_read_only(true);
+                    }
                 }
             }
             call.finish(status);
@@ -427,6 +434,10 @@ void MailService::fetchItems(const google::protobuf::RepeatedPtrField<std::strin
 void MailService::changeFlags(const Akonadi::Item::List &items, const QSet<QByteArray> &add, const QSet<QByteArray> &remove,
                               std::function<void(grpc::Status)> done)
 {
+    if (m_readOnly) {
+        done(readOnlyStatus());
+        return;
+    }
     // Fetch the current flags (cached; no payload), then change them.
     auto *fetch = new Akonadi::ItemFetchJob(items, this);
     fetch->fetchScope().setCacheOnly(true);
@@ -518,7 +529,7 @@ void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessa
         if (html) {
             *html = mailtext::htmlBody(m).toStdString();
         }
-        if (!request->mark_seen() || item.flags().contains(Akonadi::MessageFlags::Seen)) {
+        if (m_readOnly || !request->mark_seen() || item.flags().contains(Akonadi::MessageFlags::Seen)) {
             call.finish();
             return;
         }
@@ -536,6 +547,10 @@ grpc::ServerUnaryReactor *MailService::SetMessageFlags(grpc::CallbackServerConte
                                                        google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         setFlags(request, call);
     });
 }
@@ -570,6 +585,10 @@ grpc::ServerUnaryReactor *MailService::MoveMessages(grpc::CallbackServerContext 
                                                     google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         moveMessages(request, call);
     });
 }
@@ -632,6 +651,10 @@ grpc::ServerUnaryReactor *MailService::TrashMessages(grpc::CallbackServerContext
                                                      google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         trashMessages(request, call);
     });
 }
@@ -709,6 +732,10 @@ grpc::ServerUnaryReactor *MailService::SendMessage(grpc::CallbackServerContext *
                                                    v1::SendMessageResponse *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         sendMessage(request, response, call);
     });
 }

@@ -18,7 +18,7 @@ class StatusService final : public QObject, public v1::StatusService::CallbackSe
     Q_OBJECT
 
 public:
-    explicit StatusService(QObject *parent = nullptr);
+    explicit StatusService(bool readOnly = false, QObject *parent = nullptr);
 
     grpc::ServerUnaryReactor *GetStatus(grpc::CallbackServerContext *context,
                                         const v1::GetStatusRequest *request,
@@ -33,6 +33,7 @@ private:
     v1::BridgeStatus statusFor(Akonadi::ServerManager::State state) const;
     void broadcast(Akonadi::ServerManager::State state);
 
+    bool m_readOnly = false;
     std::set<StreamWriter<v1::BridgeStatus> *> m_watchers;
 };
 

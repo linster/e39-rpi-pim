@@ -156,9 +156,10 @@ QString googleAccountEmail(const Akonadi::AgentInstance &instance)
 
 } // namespace
 
-AccountService::AccountService(GoogleLogins &googleLogins, QObject *parent)
+AccountService::AccountService(GoogleLogins &googleLogins, bool readOnly, QObject *parent)
     : QObject(parent)
     , m_googleLogins(googleLogins)
+    , m_readOnly(readOnly)
     , m_network(new QNetworkAccessManager(this))
     , m_mailDiscovery(new MailDiscovery(this))
 {
@@ -351,6 +352,10 @@ grpc::ServerUnaryReactor *AccountService::AddCalDavAccount(grpc::CallbackServerC
                                                            v1::Account *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         addCalDavAccount(request, response, call);
     });
 }
@@ -493,6 +498,10 @@ grpc::ServerUnaryReactor *AccountService::AddMailAccount(grpc::CallbackServerCon
                                                          v1::Account *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         addMailAccount(request, response, call);
     });
 }
@@ -631,6 +640,10 @@ grpc::ServerUnaryReactor *AccountService::AddGoogleAccount(grpc::CallbackServerC
                                                            v1::StartLoginResponse *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         if (auto status = akonadiAvailable(); !status.ok()) {
             call.finish(status);
             return;
@@ -658,6 +671,10 @@ grpc::ServerUnaryReactor *AccountService::StartLogin(grpc::CallbackServerContext
                                                      v1::StartLoginResponse *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         Akonadi::AgentInstance instance;
         if (auto status = findAccount(request->account_id(), &instance); !status.ok()) {
             call.finish(status);
@@ -714,6 +731,10 @@ grpc::ServerUnaryReactor *AccountService::RemoveAccount(grpc::CallbackServerCont
                                                         google::protobuf::Empty * /*response*/)
 {
     return onQt(context, [this, request](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         Akonadi::AgentInstance instance;
         if (auto status = findAccount(request->account_id(), &instance); !status.ok()) {
             call.finish(status);
@@ -792,6 +813,10 @@ grpc::ServerUnaryReactor *AccountService::SetAccountOnline(grpc::CallbackServerC
                                                            v1::Account *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         Akonadi::AgentInstance instance;
         if (auto status = findAccount(request->account_id(), &instance); !status.ok()) {
             call.finish(status);
@@ -817,6 +842,10 @@ grpc::ServerUnaryReactor *AccountService::SetContactsEnabled(grpc::CallbackServe
                                                              v1::Account *response)
 {
     return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
         Akonadi::AgentInstance instance;
         if (auto status = findAccount(request->account_id(), &instance); !status.ok()) {
             call.finish(status);
