@@ -17,6 +17,15 @@ service StatusService {
   rpc GetStatus(GetStatusRequest) returns (BridgeStatus);
   // The current status first, then again whenever it changes.
   rpc WatchStatus(WatchStatusRequest) returns (stream BridgeStatus);
+  // Reports local disk footprint of Akonadi's SQLite DB and external
+  // file_db_data payload cache. Allowed in read-only mode.
+  rpc GetStorageStats(GetStorageStatsRequest) returns (StorageStats);
+  // Compacts Akonadi's local disk cache ONLY (never touches upstream
+  // IMAP/CalDAV/CardDAV servers): evicts cached PLD:HEAD / PLD:RFC822 parts
+  // while keeping PimItemTable, PLD:ENVELOPE, and keep_item_ids intact,
+  // optionally narrows CachePolicy localParts to ENVELOPE, deletes evicted
+  // file_db_data files, and runs SQLite VACUUM. Allowed in read-only mode.
+  rpc CompactLocalCache(CompactLocalCacheRequest) returns (CompactLocalCacheResponse);
 }
 
 // Akonadi's server state (Akonadi::ServerManager::State).
@@ -52,3 +61,44 @@ message BridgeStatus {
 message GetStatusRequest {}
 
 message WatchStatusRequest {}
+
+message GetStorageStatsRequest {}
+
+message StorageStats {
+  int64 akonadi_db_bytes = 1;
+  int64 akonadi_wal_bytes = 2;
+  int64 file_db_data_bytes = 3;
+  int64 file_db_data_files = 4;
+  int64 total_bytes = 5;
+  string akonadi_data_dir = 6;
+}
+
+message CompactLocalCacheRequest {
+  // Specific Akonadi item IDs whose locally cached PLD:HEAD / PLD:RFC822
+  // payloads may be evicted (never deletes items or PLD:ENVELOPE).
+  repeated string evict_item_ids = 1;
+  // Akonadi item IDs whose cached payloads MUST be preserved (e.g. parse
+  // dead-letter items or recent items within the client's retention window).
+  repeated string keep_item_ids = 2;
+  // When true, evict PLD:HEAD / PLD:RFC822 payloads from disabled folders
+  // (CollectionTable.enabled = 0 OR syncPref = 0), respecting keep_item_ids.
+  bool evict_disabled_folders = 3;
+  // When true, narrow CollectionTable.cachePolicyLocalParts from
+  // 'ENVELOPE HEAD' to 'ENVELOPE' with a 15-minute cache timeout so Akonadi's
+  // CacheCleaner keeps disk usage small going forward.
+  bool tighten_cache_policy = 4;
+  // When true, execute SQLite VACUUM and WAL checkpoint after eviction.
+  bool run_vacuum = 5;
+  // When true, evict PLD:HEAD / PLD:RFC822 for all items except keep_item_ids.
+  bool evict_all_unprotected = 6;
+}
+
+message CompactLocalCacheResponse {
+  StorageStats before = 1;
+  StorageStats after = 2;
+  int64 bytes_reclaimed = 3;
+  int64 parts_evicted = 4;
+  int64 files_removed = 5;
+  bool vacuum_ran = 6;
+  string summary = 7;
+}

@@ -16,7 +16,7 @@ set(E39PIM_KDE_GEAR_VERSION "" CACHE STRING "KDE Gear release Akonadi comes from
 find_package(ECM REQUIRED NO_MODULE)
 list(APPEND CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui DBus Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui DBus Network Sql)
 find_package(KF6CoreAddons REQUIRED)
 find_package(KF6CalendarCore REQUIRED)
 find_package(KPim6CalendarUtils REQUIRED)
