@@ -8,6 +8,7 @@
 #include <Akonadi/AgentInstanceCreateJob>
 #include <Akonadi/AgentManager>
 #include <Akonadi/AgentType>
+#include <Akonadi/CollectionModifyJob>
 #include <Akonadi/ItemDeleteJob>
 #include <Akonadi/ItemFetchJob>
 #include <Akonadi/ItemFetchScope>
@@ -192,11 +193,21 @@ grpc::ServerUnaryReactor *MailService::ListMailFolders(grpc::CallbackServerConte
         }
         m_store.loadFolders([this, request, response, call](grpc::Status status) {
             if (status.ok()) {
+                auto *agents = Akonadi::AgentManager::self();
                 for (const auto &folder : m_store.folders(QString::fromStdString(request->account_id()))) {
                     auto *out = response->add_folders();
                     *out = folder;
                     if (m_readOnly) {
                         out->set_read_only(true);
+                    }
+                    const auto agent = agents->instance(QString::fromStdString(folder.account_id()));
+                    if (agent.isValid() && agent.status() == Akonadi::AgentInstance::Running) {
+                        const QString msg = agent.statusMessage();
+                        const QString quoted = QStringLiteral("'%1'").arg(QString::fromStdString(folder.name()));
+                        if (msg.contains(quoted, Qt::CaseInsensitive)) {
+                            out->set_syncing(true);
+                            out->set_sync_progress_percent(std::clamp(agent.progress(), 0, 100));
+                        }
                     }
                 }
             }
@@ -983,6 +994,221 @@ void MailService::flushNotices()
         notice.mutable_messages_changed()->set_folder_id(toApiId(folderId));
         broadcast(notice);
     }
+}
+
+grpc::ServerUnaryReactor *MailService::SetFolderSync(grpc::CallbackServerContext *context,
+                                                     const v1::SetFolderSyncRequest *request,
+                                                     v1::SetFolderSyncResponse *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        if (m_readOnly) {
+            call.finish(readOnlyStatus());
+            return;
+        }
+        setFolderSync(request, response, call);
+    });
+}
+
+void MailService::setFolderSync(const v1::SetFolderSyncRequest *request, v1::SetFolderSyncResponse *response, UnaryCall call)
+{
+    if (auto status = akonadiAvailable(); !status.ok()) {
+        call.finish(status);
+        return;
+    }
+    const QString accountId = QString::fromStdString(request->account_id());
+    QSet<qint64> requestedIds;
+    for (const auto &rawId : request->folder_ids()) {
+        const auto id = fromApiId(rawId);
+        if (!id) {
+            call.finish(invalidArgument(QStringLiteral("Not a folder id: %1").arg(QString::fromStdString(rawId))));
+            return;
+        }
+        requestedIds.insert(*id);
+    }
+    if (accountId.isEmpty() && requestedIds.isEmpty()) {
+        call.finish(invalidArgument(QStringLiteral("Provide account_id or folder_ids")));
+        return;
+    }
+
+    m_store.loadFolders([this, request, response, call, accountId, requestedIds](grpc::Status status) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+
+        // Validate every explicitly requested folder id exists.
+        for (const qint64 id : requestedIds) {
+            const auto *f = m_store.folder(id);
+            if (!f) {
+                call.finish(notFound(QStringLiteral("No folder %1").arg(id)));
+                return;
+            }
+            if (!accountId.isEmpty() && f->collection.resource() != accountId) {
+                call.finish(invalidArgument(QStringLiteral("Folder %1 does not belong to account %2").arg(id).arg(accountId)));
+                return;
+            }
+        }
+
+        struct Change {
+            Akonadi::Collection collection;
+            bool desired;
+        };
+        std::vector<Change> changes;
+        Akonadi::Collection::List enabledTargets;
+        int enabledCount = 0;
+        int disabledCount = 0;
+
+        if (!accountId.isEmpty()) {
+            const auto accountFolders = m_store.folders(accountId);
+            if (accountFolders.isEmpty() && !Akonadi::AgentManager::self()->instance(accountId).isValid()) {
+                call.finish(notFound(QStringLiteral("No account %1").arg(accountId)));
+                return;
+            }
+            for (const auto &pf : accountFolders) {
+                if (!pf.holds_messages()) {
+                    continue; // Keep structural parent containers (e.g. [Gmail]) intact.
+                }
+                const auto id = fromApiId(pf.id());
+                const auto *f = id ? m_store.folder(*id) : nullptr;
+                if (!f) {
+                    continue;
+                }
+                const bool desired = requestedIds.contains(*id);
+                if (desired) {
+                    ++enabledCount;
+                    enabledTargets.append(f->collection);
+                } else {
+                    ++disabledCount;
+                }
+                if (f->collection.shouldList(Akonadi::Collection::ListSync) != desired) {
+                    changes.push_back({f->collection, desired});
+                }
+            }
+        } else {
+            const bool desired = request->enabled();
+            for (const qint64 id : requestedIds) {
+                const auto *f = m_store.folder(id);
+                if (desired) {
+                    ++enabledCount;
+                    enabledTargets.append(f->collection);
+                } else {
+                    ++disabledCount;
+                }
+                if (f->collection.shouldList(Akonadi::Collection::ListSync) != desired) {
+                    changes.push_back({f->collection, desired});
+                }
+            }
+        }
+
+        response->set_enabled_count(enabledCount);
+        response->set_disabled_count(disabledCount);
+
+        auto finishAndSync = [this, request, call, enabledTargets, accountId, disabledCount](grpc::Status st) {
+            m_store.invalidateFolders();
+            if (st.ok()) {
+                auto *agents = Akonadi::AgentManager::self();
+                // If folders were disabled, abort any in-flight sync (e.g. a huge Inbox
+                // sync already queued before SetFolderSync) and restart the resource so
+                // stale tasks are flushed from Akonadi's agent queue.
+                bool restartedAgent = false;
+                if (disabledCount > 0) {
+                    QSet<QString> affectedAccounts;
+                    if (!accountId.isEmpty()) {
+                        affectedAccounts.insert(accountId);
+                    } else {
+                        for (const auto &col : enabledTargets) {
+                            affectedAccounts.insert(col.resource());
+                        }
+                    }
+                    for (const QString &acc : affectedAccounts) {
+                        const auto inst = agents->instance(acc);
+                        if (inst.isValid()) {
+                            inst.abortCurrentTask();
+                            inst.restart();
+                            restartedAgent = true;
+                        }
+                    }
+                }
+                if (request->sync_now() && !enabledTargets.isEmpty()) {
+                    auto triggerSync = [enabledTargets] {
+                        auto *mgr = Akonadi::AgentManager::self();
+                        for (const auto &col : enabledTargets) {
+                            mgr->synchronizeCollection(col);
+                        }
+                    };
+                    if (restartedAgent) {
+                        QTimer::singleShot(1500, this, triggerSync);
+                    } else {
+                        triggerSync();
+                    }
+                }
+            }
+            call.finish(st);
+        };
+
+        if (changes.empty()) {
+            finishAndSync(grpc::Status::OK);
+            return;
+        }
+
+        struct Batch {
+            int remaining = 0;
+            grpc::Status firstError = grpc::Status::OK;
+        };
+        auto batch = std::make_shared<Batch>();
+        batch->remaining = static_cast<int>(changes.size());
+        for (auto &ch : changes) {
+            ch.collection.setEnabled(ch.desired);
+            ch.collection.setLocalListPreference(
+                Akonadi::Collection::ListSync,
+                ch.desired ? Akonadi::Collection::ListEnabled : Akonadi::Collection::ListDisabled);
+            auto *job = new Akonadi::CollectionModifyJob(ch.collection, this);
+            connect(job, &KJob::result, this, [batch, job, finishAndSync] {
+                const auto st = jobStatus(job);
+                if (!st.ok() && batch->firstError.ok()) {
+                    batch->firstError = st;
+                }
+                if (--batch->remaining == 0) {
+                    finishAndSync(batch->firstError);
+                }
+            });
+        }
+    });
+}
+
+grpc::ServerUnaryReactor *MailService::SyncFolder(grpc::CallbackServerContext *context,
+                                                  const v1::SyncFolderRequest *request,
+                                                  google::protobuf::Empty * /*response*/)
+{
+    return onQt(context, [this, request](UnaryCall call) {
+        syncFolder(request, call);
+    });
+}
+
+void MailService::syncFolder(const v1::SyncFolderRequest *request, UnaryCall call)
+{
+    if (auto status = akonadiAvailable(); !status.ok()) {
+        call.finish(status);
+        return;
+    }
+    const auto folderId = fromApiId(request->folder_id());
+    if (!folderId) {
+        call.finish(notFound(QStringLiteral("No folder %1").arg(QString::fromStdString(request->folder_id()))));
+        return;
+    }
+    m_store.loadFolders([this, call, folderId = *folderId](grpc::Status status) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        const auto *folder = m_store.folder(folderId);
+        if (!folder) {
+            call.finish(notFound(QStringLiteral("No folder %1").arg(folderId)));
+            return;
+        }
+        Akonadi::AgentManager::self()->synchronizeCollection(folder->collection);
+        call.finish();
+    });
 }
 
 void MailService::broadcast(const v1::MailNotice &notice)
