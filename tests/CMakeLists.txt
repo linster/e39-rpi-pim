@@ -32,6 +32,11 @@ ecm_add_test(maildiscovery_test.cpp
     LINK_LIBRARIES e39pim_core Qt6::Test
 )
 
+ecm_add_test(localstorage_test.cpp
+    TEST_NAME localstorage_test
+    LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Sql
+)
+
 ecm_add_test(readonly_cli_test.cpp
     TEST_NAME readonly_cli_test
     LINK_LIBRARIES e39pim_core Qt6::Test Qt6::Network

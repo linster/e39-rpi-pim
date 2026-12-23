@@ -1,11 +1,19 @@
 #include "statusservice.h"
 
+#include "akonadiutil.h"
+#include "localstorage.h"
+
 #include <Akonadi/ServerManager>
 #include <KCoreAddons>
 #include <akonadi_version.h>
 
 #include <QLoggingCategory>
+#include <QMetaObject>
 #include <QSettings>
+#include <QThread>
+#include <QTimer>
+
+#include <memory>
 
 Q_LOGGING_CATEGORY(lcStatus, "e39pim.status")
 
@@ -40,9 +48,10 @@ QString databaseDriver()
 
 } // namespace
 
-StatusService::StatusService(bool readOnly, QObject *parent)
+StatusService::StatusService(bool readOnly, std::atomic<bool> *compactingFlag, QObject *parent)
     : QObject(parent)
     , m_readOnly(readOnly)
+    , m_compacting(compactingFlag ? compactingFlag : &m_localCompacting)
 {
     // Use the state the signal carries: by the time we read it again it may
     // have moved on (STARTING would never be seen).
@@ -103,6 +112,129 @@ grpc::ServerWriteReactor<v1::BridgeStatus> *StatusService::WatchStatus(grpc::Cal
         });
         writer->send(currentStatus());
     });
+}
+
+grpc::ServerUnaryReactor *StatusService::GetStorageStats(grpc::CallbackServerContext *context,
+                                                         const v1::GetStorageStatsRequest * /*request*/,
+                                                         v1::StorageStats *response)
+{
+    return onQt(context, [response](UnaryCall call) {
+        const QString dir = resolveAkonadiDataDir();
+        auto *worker = QThread::create([dir, response, call]() mutable {
+            v1::StorageStats stats = measureAkonadiStorage(dir);
+            *response = std::move(stats);
+            call.finish();
+        });
+        QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+    });
+}
+
+grpc::ServerUnaryReactor *StatusService::CompactLocalCache(grpc::CallbackServerContext *context,
+                                                           const v1::CompactLocalCacheRequest *request,
+                                                           v1::CompactLocalCacheResponse *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        runCompaction(request, response, call);
+    });
+}
+
+void StatusService::runCompaction(const v1::CompactLocalCacheRequest *request,
+                                  v1::CompactLocalCacheResponse *response,
+                                  UnaryCall call)
+{
+    bool expected = false;
+    if (!m_compacting->compare_exchange_strong(expected, true)) {
+        call.finish(grpc::Status(grpc::StatusCode::RESOURCE_EXHAUSTED, "Akonadi local cache compaction is already running"));
+        return;
+    }
+
+    CompactLocalCacheOptions opts;
+    for (const auto &raw : request->evict_item_ids()) {
+        if (const auto id = fromApiId(raw)) {
+            opts.evictItemIds.insert(*id);
+        }
+    }
+    for (const auto &raw : request->keep_item_ids()) {
+        if (const auto id = fromApiId(raw)) {
+            opts.keepItemIds.insert(*id);
+        }
+    }
+    opts.evictDisabledFolders = request->evict_disabled_folders();
+    opts.tightenCachePolicy = request->tighten_cache_policy();
+    opts.runVacuum = request->run_vacuum();
+    opts.evictAllUnprotected = request->evict_all_unprotected();
+
+    const bool wasRunning = Akonadi::ServerManager::state() != Akonadi::ServerManager::NotRunning;
+    const QString akonadiDir = resolveAkonadiDataDir();
+
+    auto executeWorker = [this, akonadiDir, opts, wasRunning, response, call]() mutable {
+        auto *worker = QThread::create([this, akonadiDir, opts, wasRunning, response, call]() mutable {
+            CompactLocalCacheOutcome outcome = compactAkonadiStorage(akonadiDir, opts);
+            QMetaObject::invokeMethod(
+                this,
+                [this, outcome = std::move(outcome), wasRunning, response, call]() mutable {
+                    m_compacting->store(false);
+                    if (wasRunning && Akonadi::ServerManager::state() == Akonadi::ServerManager::NotRunning) {
+                        qCInfo(lcStatus) << "Restarting Akonadi after local cache compaction";
+                        Akonadi::ServerManager::start();
+                    }
+                    if (!outcome.ok) {
+                        call.finish(grpc::Status(grpc::StatusCode::INTERNAL, outcome.errorMessage.toStdString()));
+                        return;
+                    }
+                    *response->mutable_before() = outcome.before;
+                    *response->mutable_after() = outcome.after;
+                    response->set_bytes_reclaimed(outcome.bytesReclaimed);
+                    response->set_parts_evicted(outcome.partsEvicted);
+                    response->set_files_removed(outcome.filesRemoved);
+                    response->set_vacuum_ran(outcome.vacuumRan);
+                    response->set_summary(outcome.summary.toStdString());
+                    qCInfo(lcStatus) << outcome.summary;
+                    call.finish();
+                },
+                Qt::QueuedConnection);
+        });
+        QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+    };
+
+    if (!wasRunning) {
+        executeWorker();
+        return;
+    }
+
+    qCInfo(lcStatus) << "Stopping Akonadi briefly for safe local cache compaction (upstream servers untouched)";
+    auto done = std::make_shared<bool>(false);
+    auto *guard = new QObject(this);
+    auto *timeout = new QTimer(guard);
+    timeout->setSingleShot(true);
+
+    QObject::connect(
+        Akonadi::ServerManager::self(),
+        &Akonadi::ServerManager::stateChanged,
+        guard,
+        [guard, done, executeWorker](Akonadi::ServerManager::State state) mutable {
+            if (*done || state != Akonadi::ServerManager::NotRunning) {
+                return;
+            }
+            *done = true;
+            guard->deleteLater();
+            executeWorker();
+        });
+
+    QObject::connect(timeout, &QTimer::timeout, guard, [this, guard, done, call]() mutable {
+        if (*done) {
+            return;
+        }
+        *done = true;
+        guard->deleteLater();
+        m_compacting->store(false);
+        call.finish(grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, "Timed out waiting for Akonadi to stop for compaction"));
+    });
+
+    timeout->start(20000);
+    Akonadi::ServerManager::stop();
 }
 
 } // namespace e39pim

@@ -28,6 +28,7 @@ add_library(e39pim_core STATIC
     googlelogin.cpp
     grpcserver.cpp
     incidenceedit.cpp
+    localstorage.cpp
     mailaccounts.cpp
     maildiscovery.cpp
     mailservice.cpp
@@ -51,7 +52,7 @@ target_compile_definitions(e39pim_core
 target_link_libraries(e39pim_core PUBLIC
     e39pim_api
     gRPC::grpc++_reflection
-    Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network
+    Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network Qt6::Sql
     KF6::CoreAddons
     KF6::CalendarCore
     KPim6::CalendarUtils

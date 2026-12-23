@@ -144,7 +144,8 @@ int main(int argc, char *argv[])
         qCInfo(lcMain) << "Read-only mode active: all mutation RPCs will be refused with FAILED_PRECONDITION";
     }
 
-    e39pim::StatusService statusService(readOnly);
+    std::atomic<bool> compactingAkonadi{false};
+    e39pim::StatusService statusService(readOnly, &compactingAkonadi);
     e39pim::CalendarStore calendarStore;
     e39pim::CalendarService calendarService(calendarStore, readOnly);
     e39pim::TodoService todoService(calendarStore, readOnly);
@@ -182,8 +183,9 @@ int main(int argc, char *argv[])
         ReadOnlyEndpoint(e39pim::CalendarStore &calendarStore,
                          e39pim::GoogleLogins &googleLogins,
                          e39pim::MailStore &mailStore,
-                         e39pim::ContactStore &contactStore)
-            : statusService(true)
+                         e39pim::ContactStore &contactStore,
+                         std::atomic<bool> *compactingFlag)
+            : statusService(true, compactingFlag)
             , calendarService(calendarStore, true)
             , todoService(calendarStore, true)
             , authService(true, false)
@@ -202,7 +204,7 @@ int main(int argc, char *argv[])
     };
     std::unique_ptr<ReadOnlyEndpoint> readOnlyEndpoint;
     if (!listenReadOnly.isEmpty()) {
-        readOnlyEndpoint = std::make_unique<ReadOnlyEndpoint>(calendarStore, googleLogins, mailStore, contactStore);
+        readOnlyEndpoint = std::make_unique<ReadOnlyEndpoint>(calendarStore, googleLogins, mailStore, contactStore, &compactingAkonadi);
         if (!readOnlyEndpoint->server.start(listenReadOnly)) {
             return 1;
         }
@@ -234,8 +236,8 @@ int main(int argc, char *argv[])
 
     bool shuttingDown = false;
     if (manageAkonadi) {
-        auto startAkonadi = [&shuttingDown] {
-            if (!shuttingDown && Akonadi::ServerManager::state() == Akonadi::ServerManager::NotRunning) {
+        auto startAkonadi = [&shuttingDown, &compactingAkonadi] {
+            if (!shuttingDown && !compactingAkonadi.load() && Akonadi::ServerManager::state() == Akonadi::ServerManager::NotRunning) {
                 qCInfo(lcMain) << "Starting Akonadi";
                 Akonadi::ServerManager::start();
             }
