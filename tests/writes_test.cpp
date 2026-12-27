@@ -411,6 +411,109 @@ private Q_SLOTS:
         QVERIFY(call(m_bridge.todos.get(), &Todos::DeleteTodo, request).first.ok());
         QVERIFY(!todo("Renew insurance"));
     }
+
+    void eventAttachmentsCreateReadUpdateRemove()
+    {
+        // Local writable iCal calendar advertises supports_attachments = true.
+        const auto [calSt, calList] = call(m_bridge.calendars.get(), &Calendars::ListCalendars, v1::ListCalendarsRequest());
+        QVERIFY2(calSt.ok(), calSt.error_message().c_str());
+        bool foundCapable = false;
+        for (const auto &c : calList.calendars()) {
+            if (c.id() == m_calendarId) {
+                QVERIFY(c.supports_attachments());
+                foundCapable = true;
+            }
+        }
+        QVERIFY(foundCapable);
+
+        // 1. Create an event with an inline binary JPEG attachment.
+        QByteArray jpegBytes("\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x02\x03\xFF\xD9", 16);
+        v1::CreateEventRequest createReq;
+        createReq.set_calendar_id(m_calendarId);
+        auto *ev = createReq.mutable_event();
+        ev->set_summary("Car show flyer");
+        ev->set_location("Fairgrounds");
+        *ev->mutable_start() = ts("2026-11-22T17:00:00");
+        *ev->mutable_end() = ts("2026-11-22T19:00:00");
+        ev->set_time_zone(Phoenix);
+        auto *att0 = createReq.add_attachments();
+        att0->set_filename("flyer.jpg");
+        att0->set_mime_type("image/jpeg");
+        att0->set_data(jpegBytes.constData(), static_cast<size_t>(jpegBytes.size()));
+
+        const auto [createSt, created] = call(m_bridge.calendars.get(), &Calendars::CreateEvent, createReq);
+        QVERIFY2(createSt.ok(), createSt.error_message().c_str());
+        QCOMPARE(created.attachments_size(), 1);
+        QCOMPARE(created.attachments(0).filename(), "flyer.jpg");
+        QCOMPARE(created.attachments(0).mime_type(), "image/jpeg");
+        QCOMPARE(created.attachments(0).size_bytes(), jpegBytes.size());
+        QVERIFY(created.attachments(0).is_inline());
+
+        // ListEvents flags has_attachments = true without carrying bytes.
+        const auto occ = occurrence("2026-11-22T00:00:00", "2026-11-23T00:00:00", "Car show flyer");
+        QVERIFY(occ);
+        QVERIFY(occ->has_attachments());
+
+        // GetEventAttachment returns exact binary bytes.
+        v1::GetEventAttachmentRequest getAttReq;
+        getAttReq.set_event_id(created.event_id());
+        getAttReq.set_index(0);
+        const auto [dlSt, dl] = call(m_bridge.calendars.get(), &Calendars::GetEventAttachment, getAttReq);
+        QVERIFY2(dlSt.ok(), dlSt.error_message().c_str());
+        QCOMPARE(dl.filename(), "flyer.jpg");
+        QCOMPARE(dl.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(dl.data()), jpegBytes);
+
+        // 2. Unrelated UpdateEvent (summary only) preserves existing attachments untouched.
+        v1::Event rename = created;
+        rename.set_summary("Car show flyer (updated)");
+        const auto [renameSt, renamed] = update(rename, {"summary"});
+        QVERIFY2(renameSt.ok(), renameSt.error_message().c_str());
+        QCOMPARE(renamed.summary(), "Car show flyer (updated)");
+        QCOMPARE(renamed.attachments_size(), 1);
+        QCOMPARE(renamed.attachments(0).filename(), "flyer.jpg");
+
+        // 3. Attachments-only UpdateEvent (update_mask = ["attachments"]) adds a PDF and removes index 0
+        //    without touching summary or location.
+        const QByteArray pdfBytes("%PDF-1.4\n%fake-pdf\n%%EOF\n");
+        v1::UpdateEventRequest attUpdate;
+        attUpdate.mutable_event()->set_event_id(renamed.event_id());
+        attUpdate.mutable_event()->set_revision(renamed.revision());
+        attUpdate.mutable_update_mask()->add_paths("attachments");
+        attUpdate.add_remove_attachment_indices(0);
+        auto *pdfAtt = attUpdate.add_add_attachments();
+        pdfAtt->set_filename("schedule.pdf");
+        pdfAtt->set_mime_type("application/pdf");
+        pdfAtt->set_data(pdfBytes.constData(), static_cast<size_t>(pdfBytes.size()));
+
+        const auto [updSt, updated] = call(m_bridge.calendars.get(), &Calendars::UpdateEvent, attUpdate);
+        QVERIFY2(updSt.ok(), updSt.error_message().c_str());
+        QCOMPARE(updated.summary(), "Car show flyer (updated)");
+        QCOMPARE(updated.location(), "Fairgrounds");
+        QCOMPARE(updated.attachments_size(), 1);
+        QCOMPARE(updated.attachments(0).filename(), "schedule.pdf");
+        QCOMPARE(updated.attachments(0).mime_type(), "application/pdf");
+        QCOMPARE(updated.attachments(0).size_bytes(), pdfBytes.size());
+
+        // Replaying with stale revision fails with ABORTED.
+        QCOMPARE(call(m_bridge.calendars.get(), &Calendars::UpdateEvent, attUpdate).first.error_code(), grpc::StatusCode::ABORTED);
+
+        // Fetch the new PDF via GetEventAttachment.
+        const auto [dlPdfSt, dlPdf] = call(m_bridge.calendars.get(), &Calendars::GetEventAttachment, getAttReq);
+        QVERIFY2(dlPdfSt.ok(), dlPdfSt.error_message().c_str());
+        QCOMPARE(dlPdf.filename(), "schedule.pdf");
+        QCOMPARE(QByteArray::fromStdString(dlPdf.data()), pdfBytes);
+
+        // Capability check: writable CalDAV/iCal -> true; read-only or Google Calendar -> false.
+        Akonadi::Collection calCol(1);
+        calCol.setContentMimeTypes({KCalendarCore::Event::eventMimeType()});
+        calCol.setRights(Akonadi::Collection::CanCreateItem | Akonadi::Collection::CanChangeItem);
+        calCol.setResource(QStringLiteral("akonadi_davgroupware_resource_0"));
+        QVERIFY(supportsAttachments(calCol));
+        QVERIFY(!supportsAttachments(calCol, /*forceReadOnly=*/true));
+        calCol.setResource(QStringLiteral("akonadi_google_resource_0"));
+        QVERIFY(!supportsAttachments(calCol));
+    }
 };
 
 QTEST_MAIN(WritesTest)

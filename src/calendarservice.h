@@ -30,6 +30,9 @@ public:
     grpc::ServerUnaryReactor *GetEvent(grpc::CallbackServerContext *context,
                                        const v1::GetEventRequest *request,
                                        v1::Event *response) override;
+    grpc::ServerUnaryReactor *GetEventAttachment(grpc::CallbackServerContext *context,
+                                                 const v1::GetEventAttachmentRequest *request,
+                                                 v1::AttachmentData *response) override;
     grpc::ServerUnaryReactor *CreateEvent(grpc::CallbackServerContext *context,
                                           const v1::CreateEventRequest *request,
                                           v1::Event *response) override;
@@ -49,6 +52,7 @@ public:
 private:
     void listEvents(const v1::ListEventsRequest *request, v1::ListEventsResponse *response, UnaryCall call);
     void getEvent(const v1::GetEventRequest *request, v1::Event *response, UnaryCall call);
+    void getEventAttachment(const v1::GetEventAttachmentRequest *request, v1::AttachmentData *response, UnaryCall call);
     void createEvent(const v1::CreateEventRequest *request, v1::Event *response, UnaryCall call);
     void updateEvent(const v1::UpdateEventRequest *request, v1::Event *response, UnaryCall call);
     void deleteEvent(const v1::DeleteEventRequest *request, UnaryCall call);

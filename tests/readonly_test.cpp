@@ -248,6 +248,7 @@ private Q_SLOTS:
         QVERIFY(roCals.calendars_size() >= 1);
         for (const auto &c : roCals.calendars()) {
             QVERIFY(c.read_only());
+            QVERIFY(!c.supports_attachments());
         }
 
         v1::ListEventsRequest evReq;
@@ -268,6 +269,12 @@ private Q_SLOTS:
         const auto [getS, event] = call(m_roCalendars.get(), &v1::CalendarService::Stub::GetEvent, getReq);
         QVERIFY2(getS.ok(), getS.error_message().c_str());
         QVERIFY(event.read_only());
+
+        // GetEventAttachment is read-only (allowed; NOT_FOUND since test event has no attachments, not FAILED_PRECONDITION).
+        v1::GetEventAttachmentRequest getAttReq;
+        getAttReq.set_event_id(m_eventId);
+        getAttReq.set_index(0);
+        QCOMPARE(call(m_roCalendars.get(), &v1::CalendarService::Stub::GetEventAttachment, getAttReq).first.error_code(), grpc::StatusCode::NOT_FOUND);
 
         // WatchChanges works.
         StreamReader<v1::ChangeNotice> changes([&](grpc::ClientContext *c) {
