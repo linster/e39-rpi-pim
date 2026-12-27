@@ -466,6 +466,12 @@ private Q_SLOTS:
         QVERIFY(!htmlMsg.html().empty());
         QVERIFY(!htmlMsg.message().summary().seen());
 
+        // GetAttachment is read-only (allowed; NOT_FOUND here since html-only.eml has no attachments, not FAILED_PRECONDITION).
+        v1::GetAttachmentRequest attReq;
+        attReq.set_message_id(m_unreadMsgId);
+        attReq.set_index(0);
+        QCOMPARE(call(m_roMail.get(), &v1::MailService::Stub::GetAttachment, attReq).first.error_code(), grpc::StatusCode::NOT_FOUND);
+
         // SearchMessages & WatchMail work.
         v1::SearchMessagesRequest searchReq;
         searchReq.set_text(msg.summary().subject());

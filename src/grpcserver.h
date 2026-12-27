@@ -22,6 +22,10 @@ class GrpcServer final : public QObject
     Q_OBJECT
 
 public:
+    // Unary gRPC message cap (32 MiB) so mail and calendar attachments up to
+    // 25 MiB fit comfortably with protobuf and header overhead.
+    static constexpr int MaxMessageSizeBytes = 32 * 1024 * 1024;
+
     explicit GrpcServer(QObject *parent = nullptr);
     ~GrpcServer() override;
 

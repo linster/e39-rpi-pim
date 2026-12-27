@@ -157,6 +157,79 @@ private Q_SLOTS:
             QVERIFY2(!mailtext::parseAddress(in, &mailbox), bad);
         }
     }
+
+    void extractAndBuildAttachments()
+    {
+        // Existing testdata attachment.eml: decoded PDF bytes match metadata size.
+        const auto m = load("attachment.eml");
+        v1::AttachmentData extracted;
+        QVERIFY(mailtext::extractAttachment(*m, 0, &extracted));
+        QCOMPARE(extracted.filename(), "policy.pdf");
+        QCOMPARE(extracted.mime_type(), "application/pdf");
+        QCOMPARE(static_cast<int>(extracted.data().size()), 82);
+        QVERIFY(QByteArray::fromStdString(extracted.data()).startsWith("%PDF-"));
+        QVERIFY(!mailtext::extractAttachment(*m, -1, &extracted));
+        QVERIFY(!mailtext::extractAttachment(*m, 1, &extracted));
+
+        // Forwarded message/rfc822 attachment.
+        const auto fwd = load("forwarded.eml");
+        v1::AttachmentData fwdAtt;
+        QVERIFY(mailtext::extractAttachment(*fwd, 0, &fwdAtt));
+        QCOMPARE(fwdAtt.filename(), "Parts order.eml");
+        QCOMPARE(fwdAtt.mime_type(), "message/rfc822");
+        QVERIFY(QByteArray::fromStdString(fwdAtt.data()).contains("Subject: Parts order"));
+
+        // MIME type validation.
+        QVERIFY(mailtext::isValidMimeType(""));
+        QVERIFY(mailtext::isValidMimeType("image/jpeg"));
+        QVERIFY(mailtext::isValidMimeType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+        QVERIFY(!mailtext::isValidMimeType("notamimetype"));
+        QVERIFY(!mailtext::isValidMimeType("text/plain; charset=utf-8"));
+        QVERIFY(!mailtext::isValidMimeType("text/plain\r\nBcc: evil@example.com"));
+
+        // Round-trip arbitrary binary payload (including NULs and high bytes) through base64 MIME.
+        QByteArray binary;
+        for (int i = 0; i < 256; ++i) {
+            binary.append(static_cast<char>(i));
+        }
+        v1::AttachmentData outgoing;
+        outgoing.set_filename("photo.jpg");
+        outgoing.set_mime_type("image/jpeg");
+        outgoing.set_data(binary.constData(), static_cast<size_t>(binary.size()));
+
+        auto built = std::make_shared<KMime::Message>();
+        built->from()->addAddress("stefan@example.com");
+        built->to()->addAddress("anna@example.com");
+        built->subject()->fromUnicodeString(QStringLiteral("Binary test"));
+        built->contentType()->setMimeType("multipart/mixed");
+        built->contentType()->setBoundary(KMime::multiPartBoundary());
+        auto body = std::make_unique<KMime::Content>();
+        body->contentType()->setMimeType("text/plain");
+        body->contentType()->setCharset("utf-8");
+        body->setBody("See attached.");
+        built->appendContent(std::move(body));
+        built->appendContent(mailtext::buildAttachmentPart(outgoing));
+        built->assemble();
+
+        const QByteArray wire = built->encodedContent();
+        QVERIFY(wire.contains("Content-Transfer-Encoding: base64"));
+        auto reparsed = std::make_shared<KMime::Message>();
+        reparsed->setContent(KMime::CRLFtoLF(wire));
+        reparsed->parse();
+
+        v1::MailMessage msgOut;
+        mailtext::addAttachments(*reparsed, &msgOut);
+        QCOMPARE(msgOut.attachments_size(), 1);
+        QCOMPARE(msgOut.attachments(0).filename(), "photo.jpg");
+        QCOMPARE(msgOut.attachments(0).mime_type(), "image/jpeg");
+        QCOMPARE(msgOut.attachments(0).size_bytes(), 256);
+
+        v1::AttachmentData roundTripped;
+        QVERIFY(mailtext::extractAttachment(*reparsed, 0, &roundTripped));
+        QCOMPARE(roundTripped.filename(), "photo.jpg");
+        QCOMPARE(roundTripped.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(roundTripped.data()), binary);
+    }
 };
 
 QTEST_MAIN(MailTextTest)
