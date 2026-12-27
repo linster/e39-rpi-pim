@@ -24,6 +24,9 @@ namespace e39pim {
 bool holdsEvents(const Akonadi::Collection &c);
 bool holdsTodos(const Akonadi::Collection &c);
 bool isReadOnly(const Akonadi::Collection &c);
+// True for writable event calendars whose backing store preserves RFC 5545
+// inline binary ATTACH (iCal / CalDAV; false for Google Calendar & read-only).
+bool supportsAttachments(const Akonadi::Collection &c, bool forceReadOnly = false);
 uint32_t calendarColor(const Akonadi::Collection &c);
 // The incidence's own colour, else `fallback`.
 uint32_t incidenceColor(const KCalendarCore::Incidence::Ptr &incidence, uint32_t fallback);

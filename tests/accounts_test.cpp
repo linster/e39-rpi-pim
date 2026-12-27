@@ -393,9 +393,11 @@ private Q_SLOTS:
         // Radicale gives it no display name: the resource names it by path.
         QVERIFY2(QString::fromStdString(calendar.name()).endsWith(QLatin1StringView("cal1")), calendar.name().c_str());
         QVERIFY(!calendar.read_only());
+        QVERIFY(calendar.supports_attachments());
         QTRY_COMPARE_WITH_TIMEOUT(account(m_davId)->state(), v1::ACCOUNT_STATE_IDLE, SyncTimeoutMs);
 
-        // An event made through the bridge reaches the server.
+        // An event with an inline binary attachment made through the bridge reaches Radicale over CalDAV.
+        const QByteArray flyerBytes("\xFF\xD8\xFF\xE0\x00\x10JFIF-RADICALE\xFF\xD9", 21);
         v1::CreateEventRequest create;
         create.set_calendar_id(calendar.id());
         auto *event = create.mutable_event();
@@ -403,9 +405,27 @@ private Q_SLOTS:
         *event->mutable_start() = ts("2026-11-20T17:00:00");
         *event->mutable_end() = ts("2026-11-20T18:00:00");
         event->set_time_zone("Europe/Berlin");
+        auto *att = create.add_attachments();
+        att->set_filename("flyer.jpg");
+        att->set_mime_type("image/jpeg");
+        att->set_data(flyerBytes.constData(), static_cast<size_t>(flyerBytes.size()));
         const auto created = call(m_bridge.calendars.get(), &Calendars::CreateEvent, create);
         QVERIFY2(created.first.ok(), created.first.error_message().c_str());
-        QTRY_VERIFY_WITH_TIMEOUT(m_radicale.calendarFiles().join(QString()).contains(QLatin1StringView("SUMMARY:Radicale event")), SyncTimeoutMs);
+        QCOMPARE(created.second.attachments_size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(([this] {
+            const QString allIcs = m_radicale.calendarFiles().join(QString());
+            return allIcs.contains(QLatin1StringView("SUMMARY:Radicale event"))
+                && allIcs.contains(QLatin1StringView("ATTACH"))
+                && allIcs.contains(QLatin1StringView("BASE64"));
+        }()), SyncTimeoutMs);
+        v1::GetEventAttachmentRequest dlReq;
+        dlReq.set_event_id(created.second.event_id());
+        dlReq.set_index(0);
+        const auto [dlSt, dlAtt] = call(m_bridge.calendars.get(), &Calendars::GetEventAttachment, dlReq);
+        QVERIFY2(dlSt.ok(), dlSt.error_message().c_str());
+        QCOMPARE(dlAtt.filename(), "flyer.jpg");
+        QCOMPARE(dlAtt.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(dlAtt.data()), flyerBytes);
 
         // The settings survive a restart (an old settingsVersion would make
         // the resource rewrite them).

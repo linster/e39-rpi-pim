@@ -22,6 +22,12 @@ class FieldMask;
 
 namespace e39pim {
 
+// Per-attachment and per-event caps for inline Base64 RFC 5545 ATTACH
+// properties (Base64 adds +33% to .ics size and Akonadi/CalDAV load whole
+// .ics blobs on sync).
+constexpr int64_t MaxEventAttachmentBytes = 5LL * 1024 * 1024;
+constexpr int64_t MaxTotalEventAttachmentBytes = 10LL * 1024 * 1024;
+
 // Which editable Event fields a request changes. The times (all_day,
 // start, end, start_date, end_date, time_zone) go together: naming any of
 // them replaces all of them from the request.
@@ -32,6 +38,7 @@ struct EventFields {
     bool times = false;
     bool rrule = false;
     bool status = false;
+    bool attachments = false;
 
     static EventFields all();
 };
@@ -75,5 +82,15 @@ std::optional<KCalendarCore::Todo::Ptr> newTodo(const v1::Todo &in, const QTimeZ
 // Marks one occurrence of a repeating event as removed (EXDATE). `seriesTime`
 // as from seriesTimeFor().
 void excludeOccurrence(const KCalendarCore::Event::Ptr &series, const QDateTime &seriesTime);
+
+// Event attachment helpers (RFC 5545 ATTACH / KCalendarCore::Attachment).
+// Local file:// and non-http(s) URIs are never exposed across the gRPC
+// boundary.
+bool hasExposedAttachments(const KCalendarCore::Event &event);
+void fillEventAttachments(const KCalendarCore::Event &event, v1::Event *out);
+bool extractEventAttachment(const KCalendarCore::Event &event, int index, v1::AttachmentData *out, grpc::Status *error);
+grpc::Status applyEventAttachments(const google::protobuf::RepeatedPtrField<v1::AttachmentData> &add,
+                                   const google::protobuf::RepeatedField<int32_t> &removeIndices,
+                                   const KCalendarCore::Event::Ptr &event);
 
 } // namespace e39pim

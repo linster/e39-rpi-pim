@@ -48,6 +48,22 @@ bool isReadOnly(const Akonadi::Collection &c)
     return !(rights & Akonadi::Collection::CanChangeItem) || !(rights & Akonadi::Collection::CanCreateItem);
 }
 
+bool supportsAttachments(const Akonadi::Collection &c, bool forceReadOnly)
+{
+    if (forceReadOnly || isReadOnly(c) || !holdsEvents(c)) {
+        return false;
+    }
+    const QString resource = c.resource();
+    if (resource.startsWith(QLatin1StringView("akonadi_google_resource"))) {
+        return false;
+    }
+    const auto instance = Akonadi::AgentManager::self()->instance(resource);
+    if (instance.isValid() && instance.type().identifier() == QLatin1StringView("akonadi_google_resource")) {
+        return false;
+    }
+    return true;
+}
+
 uint32_t calendarColor(const Akonadi::Collection &c)
 {
     if (const auto *attr = c.attribute<Akonadi::CollectionColorAttribute>(); attr && attr->color().isValid()) {

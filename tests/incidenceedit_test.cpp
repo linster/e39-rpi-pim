@@ -5,6 +5,9 @@
 #include "incidenceedit.h"
 #include "occurrences.h"
 
+#include <KCalendarCore/Attachment>
+#include <KCalendarCore/ICalFormat>
+#include <KCalendarCore/MemoryCalendar>
 #include <KCalendarCore/Recurrence>
 #include <google/protobuf/field_mask.pb.h>
 
@@ -309,6 +312,120 @@ private Q_SLOTS:
         excludeOccurrence(event, second);
         QVERIFY(!seriesTimeFor(event, QDateTime(QDate(2026, 11, 27), QTime(16, 0), QTimeZone::UTC), Phoenix).isValid());
         QVERIFY(seriesTimeFor(event, QDateTime(QDate(2026, 12, 4), QTime(16, 0), QTimeZone::UTC), Phoenix).isValid());
+    }
+
+    void attachmentsRoundTripFilteringAndValidation()
+    {
+        grpc::Status error;
+        auto fields = eventFields(mask({"attachments"}), &error);
+        QVERIFY(fields);
+        QVERIFY(fields->attachments);
+        QVERIFY(!fields->summary && !fields->times && !fields->location);
+
+        auto event = *newEvent(timedEvent(), Phoenix, &error);
+
+        // Pre-existing attachments: one local file:// URI (must NEVER be exposed),
+        // one https:// URI (exposed read-only), and one inline binary added via applyEventAttachments.
+        event->addAttachment(KCalendarCore::Attachment(QStringLiteral("file:///etc/passwd"), QStringLiteral("text/plain")));
+        KCalendarCore::Attachment webAtt(QStringLiteral("https://example.com/flyer.pdf"), QStringLiteral("application/pdf"));
+        webAtt.setLabel(QStringLiteral("Event Flyer"));
+        event->addAttachment(webAtt);
+
+        QByteArray binary;
+        for (int i = 0; i < 256; ++i) {
+            binary.append(static_cast<char>(i));
+        }
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> toAdd;
+        auto *a0 = toAdd.Add();
+        a0->set_filename("invite.jpg");
+        a0->set_mime_type("image/jpeg");
+        a0->set_data(binary.constData(), static_cast<size_t>(binary.size()));
+        google::protobuf::RepeatedField<int32_t> noRemovals;
+        QVERIFY(applyEventAttachments(toAdd, noRemovals, event).ok());
+
+        // Serialize through RFC 5545 ICalFormat and parse back to prove BASE64 ATTACH survives .ics I/O.
+        auto cal = KCalendarCore::MemoryCalendar::Ptr::create(QTimeZone::utc());
+        cal->addEvent(event);
+        KCalendarCore::ICalFormat format;
+        const QString ics = format.toString(cal);
+        QVERIFY2(ics.contains(QLatin1StringView("ATTACH")), qPrintable(ics));
+        QVERIFY2(ics.contains(QLatin1StringView("BASE64")), qPrintable(ics));
+
+        auto reparsedCal = KCalendarCore::MemoryCalendar::Ptr::create(QTimeZone::utc());
+        QVERIFY(format.fromString(reparsedCal, ics));
+        QCOMPARE(reparsedCal->events().size(), 1);
+        const auto reparsed = reparsedCal->events().first();
+
+        QVERIFY(hasExposedAttachments(*reparsed));
+        v1::Event protoOut;
+        fillEventAttachments(*reparsed, &protoOut);
+        // file:// must be hidden; only https:// (index 0) and invite.jpg (index 1) are exposed.
+        QCOMPARE(protoOut.attachments_size(), 2);
+        QCOMPARE(protoOut.attachments(0).index(), 0);
+        QCOMPARE(protoOut.attachments(0).filename(), "Event Flyer");
+        QCOMPARE(protoOut.attachments(0).mime_type(), "application/pdf");
+        QVERIFY(!protoOut.attachments(0).is_inline());
+        QCOMPARE(protoOut.attachments(0).uri(), "https://example.com/flyer.pdf");
+        QCOMPARE(protoOut.attachments(0).size_bytes(), 0);
+
+        QCOMPARE(protoOut.attachments(1).index(), 1);
+        QCOMPARE(protoOut.attachments(1).filename(), "invite.jpg");
+        QCOMPARE(protoOut.attachments(1).mime_type(), "image/jpeg");
+        QVERIFY(protoOut.attachments(1).is_inline());
+        QCOMPARE(protoOut.attachments(1).size_bytes(), 256);
+        QVERIFY(protoOut.attachments(1).uri().empty());
+
+        // Extracting URI attachment fails with FAILED_PRECONDITION; inline succeeds byte-for-byte.
+        v1::AttachmentData extracted;
+        QVERIFY(!extractEventAttachment(*reparsed, 0, &extracted, &error));
+        QCOMPARE(error.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+        QVERIFY(extractEventAttachment(*reparsed, 1, &extracted, &error));
+        QCOMPARE(extracted.filename(), "invite.jpg");
+        QCOMPARE(extracted.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(extracted.data()), binary);
+        QVERIFY(!extractEventAttachment(*reparsed, 2, &extracted, &error));
+        QCOMPARE(error.error_code(), grpc::StatusCode::NOT_FOUND);
+
+        // Removing visible index 0 removes the https:// URI while keeping the hidden file:// and inline invite.jpg.
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> noneAdd;
+        google::protobuf::RepeatedField<int32_t> remove0;
+        remove0.Add(0);
+        QVERIFY(applyEventAttachments(noneAdd, remove0, reparsed).ok());
+        v1::Event afterRemove;
+        fillEventAttachments(*reparsed, &afterRemove);
+        QCOMPARE(afterRemove.attachments_size(), 1);
+        QCOMPARE(afterRemove.attachments(0).filename(), "invite.jpg");
+
+        // Validation errors: bad index, empty filename, invalid MIME, >5 MiB single, >10 MiB total.
+        google::protobuf::RepeatedField<int32_t> badRemove;
+        badRemove.Add(5);
+        QCOMPARE(applyEventAttachments(noneAdd, badRemove, reparsed).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> badName;
+        badName.Add()->set_filename("  \r\n ");
+        QCOMPARE(applyEventAttachments(badName, noRemovals, reparsed).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> badMime;
+        auto *bm = badMime.Add();
+        bm->set_filename("a.bin");
+        bm->set_mime_type("not a mime");
+        QCOMPARE(applyEventAttachments(badMime, noRemovals, reparsed).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> tooBigSingle;
+        auto *tb = tooBigSingle.Add();
+        tb->set_filename("big.bin");
+        tb->set_mime_type("application/octet-stream");
+        tb->set_data(std::string(static_cast<size_t>(MaxEventAttachmentBytes) + 1, 'x'));
+        QCOMPARE(applyEventAttachments(tooBigSingle, noRemovals, reparsed).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+
+        google::protobuf::RepeatedPtrField<v1::AttachmentData> tooBigTotal;
+        for (int i = 0; i < 3; ++i) {
+            auto *part = tooBigTotal.Add();
+            part->set_filename("chunk" + std::to_string(i) + ".bin");
+            part->set_mime_type("application/octet-stream");
+            part->set_data(std::string(4 * 1024 * 1024, 'y')); // 3 * 4 MiB = 12 MiB > 10 MiB
+        }
+        QCOMPARE(applyEventAttachments(tooBigTotal, noRemovals, reparsed).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
     }
 };
 

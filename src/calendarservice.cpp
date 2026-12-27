@@ -77,6 +77,7 @@ void fillOccurrence(v1::EventOccurrence *out, const Occurrence &o, const Akonadi
     out->set_recurring(o.recurring);
     out->set_read_only(forceReadOnly || isReadOnly(calendar));
     out->set_revision(o.revision);
+    out->set_has_attachments(hasExposedAttachments(*o.event));
 }
 
 // `series`: the series' event when `o` is an occurrence (for the recurrence
@@ -128,6 +129,7 @@ void fillEvent(v1::Event *out, const Occurrence &o, const KCalendarCore::Event::
         out->add_reminder_minutes_before(minutes);
     }
     out->set_url(event->url().toString().toStdString());
+    fillEventAttachments(*event, out);
 }
 
 // The event as one occurrence-like whole: its own times; exceptions keep
@@ -211,6 +213,7 @@ grpc::ServerUnaryReactor *CalendarService::ListCalendars(grpc::CallbackServerCon
                 out->set_read_only(m_readOnly || isReadOnly(c));
                 out->set_has_events(holdsEvents(c));
                 out->set_has_todos(holdsTodos(c));
+                out->set_supports_attachments(supportsAttachments(c, m_readOnly));
             }
             call.finish();
         });
@@ -367,6 +370,65 @@ void CalendarService::getEvent(const v1::GetEventRequest *request, v1::Event *re
     });
 }
 
+grpc::ServerUnaryReactor *CalendarService::GetEventAttachment(grpc::CallbackServerContext *context,
+                                                              const v1::GetEventAttachmentRequest *request,
+                                                              v1::AttachmentData *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        getEventAttachment(request, response, call);
+    });
+}
+
+void CalendarService::getEventAttachment(const v1::GetEventAttachmentRequest *request, v1::AttachmentData *response, UnaryCall call)
+{
+    const auto itemId = fromApiId(request->event_id());
+    if (!itemId) {
+        call.finish(notFound(QStringLiteral("no event %1").arg(QString::fromStdString(request->event_id()))));
+        return;
+    }
+    const auto zone = requestZone(request->time_zone());
+    if (!zone) {
+        call.finish(invalidArgument(QStringLiteral("unknown time zone %1").arg(QString::fromStdString(request->time_zone()))));
+        return;
+    }
+    const QDateTime recurrenceId = request->has_recurrence_id() ? fromTimestamp(request->recurrence_id()) : QDateTime();
+    if (request->has_recurrence_id() && !recurrenceId.isValid()) {
+        call.finish(invalidArgument(QStringLiteral("invalid recurrence_id timestamp")));
+        return;
+    }
+    const int index = request->index();
+
+    m_store.locate(*itemId, QStringLiteral("event"), [response, call, itemId = *itemId, zone = *zone, recurrenceId, index](grpc::Status status, CalendarStore::Located located) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        if (located.ref.incidence->type() != KCalendarCore::Incidence::TypeEvent) {
+            call.finish(notFound(QStringLiteral("no event %1").arg(itemId)));
+            return;
+        }
+        const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
+        KCalendarCore::Event::Ptr target = series;
+        if (recurrenceId.isValid()) {
+            if (const auto exception = located.exceptionFor(recurrenceId, zone)) {
+                target = exception->incidence.staticCast<KCalendarCore::Event>();
+            } else {
+                const QDateTime time = seriesTimeFor(series, recurrenceId, zone);
+                if (!time.isValid()) {
+                    call.finish(notFound(QStringLiteral("event %1 has no occurrence at %2").arg(itemId).arg(recurrenceId.toString(Qt::ISODate))));
+                    return;
+                }
+            }
+        }
+        grpc::Status error;
+        if (!extractEventAttachment(*target, index, response, &error)) {
+            call.finish(error);
+            return;
+        }
+        call.finish();
+    });
+}
+
 // --- Writing -----------------------------------------------------------------
 
 grpc::ServerUnaryReactor *CalendarService::CreateEvent(grpc::CallbackServerContext *context,
@@ -396,8 +458,16 @@ void CalendarService::createEvent(const v1::CreateEventRequest *request, v1::Eve
         call.finish(error);
         return;
     }
+    const bool hasInlineAttachments = !request->attachments().empty();
+    if (hasInlineAttachments) {
+        const google::protobuf::RepeatedField<int32_t> noRemovals;
+        if (auto attStatus = applyEventAttachments(request->attachments(), noRemovals, *event); !attStatus.ok()) {
+            call.finish(attStatus);
+            return;
+        }
+    }
 
-    m_store.fetchCalendars([this, response, call, calendarId = *calendarId, event = *event, zone](grpc::Status status, CalendarStore::Calendars calendars) {
+    m_store.fetchCalendars([this, response, call, calendarId = *calendarId, event = *event, hasInlineAttachments, zone](grpc::Status status, CalendarStore::Calendars calendars) {
         if (!status.ok()) {
             call.finish(status);
             return;
@@ -413,6 +483,10 @@ void CalendarService::createEvent(const v1::CreateEventRequest *request, v1::Eve
         }
         if (isReadOnly(*calendar)) {
             call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(calendarId)));
+            return;
+        }
+        if (hasInlineAttachments && !supportsAttachments(*calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 does not support attachments").arg(calendarId)));
             return;
         }
         m_store.create(*calendar, event, [this, response, call, event, calendar = *calendar, zone](grpc::Status status, IncidenceRef ref) {
@@ -482,9 +556,24 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
             call.finish(failedPrecondition(QStringLiteral("calendar %1 is read-only").arg(located.calendar.id())));
             return;
         }
+        const bool touchAttachments = !request->add_attachments().empty() || !request->remove_attachment_indices().empty();
+        if (!request->add_attachments().empty() && !supportsAttachments(located.calendar)) {
+            call.finish(failedPrecondition(QStringLiteral("calendar %1 does not support attachments").arg(located.calendar.id())));
+            return;
+        }
         const auto series = located.ref.incidence.staticCast<KCalendarCore::Event>();
         const Akonadi::Collection calendar = located.calendar;
         const qint64 seriesId = located.ref.itemId;
+
+        auto applyAll = [&](const KCalendarCore::Event::Ptr &target) -> grpc::Status {
+            if (auto status = applyEvent(in, fields, target, zone); !status.ok()) {
+                return status;
+            }
+            if (touchAttachments) {
+                return applyEventAttachments(request->add_attachments(), request->remove_attachment_indices(), target);
+            }
+            return grpc::Status::OK;
+        };
 
         // Writes `changed` (an existing item) and answers with it.
         auto modify = [this, response, call, calendar, zone](const IncidenceRef &target, qint64 seriesItemId, const KCalendarCore::Event::Ptr &changed,
@@ -517,7 +606,7 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
                 return;
             }
             auto changed = cloneEvent(series);
-            if (auto status = applyEvent(in, fields, changed, zone); !status.ok()) {
+            if (auto status = applyAll(changed); !status.ok()) {
                 call.finish(status);
                 return;
             }
@@ -537,7 +626,7 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
                 return;
             }
             auto changed = cloneEvent(exception->incidence);
-            if (auto status = applyEvent(in, fields, changed, zone); !status.ok()) {
+            if (auto status = applyAll(changed); !status.ok()) {
                 call.finish(status);
                 return;
             }
@@ -555,7 +644,7 @@ void CalendarService::updateEvent(const v1::UpdateEventRequest *request, v1::Eve
             return;
         }
         auto exception = KCalendarCore::Calendar::createException(series, time).staticCast<KCalendarCore::Event>();
-        if (auto status = applyEvent(in, fields, exception, zone); !status.ok()) {
+        if (auto status = applyAll(exception); !status.ok()) {
             call.finish(status);
             return;
         }
