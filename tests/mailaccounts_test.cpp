@@ -6,6 +6,7 @@
 // identity and passwords. The slots run in order and build on each other.
 
 #include "mailaccounts.h"
+#include "mailtext.h"
 #include "secrets.h"
 #include "testbridge.h"
 
@@ -214,15 +215,26 @@ public:
         return m_dir.filePath(QStringLiteral("received"));
     }
 
+    QList<QByteArray> rawMessages() const
+    {
+        QList<QByteArray> result;
+        for (const char *sub : {"new", "cur"}) {
+            QDirIterator it(received() + u'/' + QLatin1StringView(sub), QDir::Files);
+            while (it.hasNext()) {
+                QFile f(it.next());
+                if (f.open(QIODevice::ReadOnly)) {
+                    result << f.readAll();
+                }
+            }
+        }
+        return result;
+    }
+
     QStringList messages() const
     {
         QStringList result;
-        QDirIterator it(received(), QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            QFile f(it.next());
-            if (f.open(QIODevice::ReadOnly)) {
-                result << QString::fromUtf8(f.readAll());
-            }
+        for (const QByteArray &raw : rawMessages()) {
+            result << QString::fromUtf8(raw);
         }
         return result;
     }
@@ -546,6 +558,26 @@ private Q_SLOTS:
         QCOMPARE(message.html(), "<p>Leaving <b>Saturday</b> at 8. Bring the cooler.</p>");
         // Read on the server too.
         QTRY_COMPARE_WITH_TIMEOUT(folder(m_accountId, v1::MAIL_FOLDER_ROLE_INBOX)->unread_count(), 1, 20000);
+
+        // On-demand GetAttachment over real IMAP: "Insurance documents" only has
+        // headers cached in Akonadi so far; GetAttachment must fetch the full MIME
+        // body from Dovecot and decode policy.pdf without marking it seen.
+        std::string insuranceId;
+        for (const auto &m : page.messages()) {
+            if (m.subject() == "Insurance documents") {
+                insuranceId = m.id();
+            }
+        }
+        QVERIFY(!insuranceId.empty());
+        v1::GetAttachmentRequest attReq;
+        attReq.set_message_id(insuranceId);
+        attReq.set_index(0);
+        const auto [attStatus, att] = call(m_bridge.mail.get(), &Mail::GetAttachment, attReq);
+        QVERIFY2(attStatus.ok(), attStatus.error_message().c_str());
+        QCOMPARE(att.filename(), "policy.pdf");
+        QCOMPARE(att.mime_type(), "application/pdf");
+        QCOMPARE(static_cast<int>(att.data().size()), 82);
+        QVERIFY(QByteArray::fromStdString(att.data()).startsWith("%PDF-"));
     }
 
     void sendMail()
@@ -568,6 +600,102 @@ private Q_SLOTS:
         QVERIFY2(sent.contains(QLatin1StringView("Subject: From the car")), qPrintable(sent));
         // A copy in the account's sent folder, on the server.
         QTRY_COMPARE_WITH_TIMEOUT(m_dovecot.count(Stefan, QStringLiteral(".Sent")), 1, 30000);
+    }
+
+    void sendAndReadBackAttachmentsOverImapAndSmtp()
+    {
+        QByteArray binaryPayload;
+        binaryPayload.reserve(4096);
+        for (int i = 0; i < 4096; ++i) {
+            binaryPayload.append(static_cast<char>((i * 31) & 0xFF));
+        }
+        const QByteArray textPayload("Meet at the north trailhead at 08:30.\n");
+
+        v1::SendMessageRequest request;
+        request.set_account_id(m_accountId);
+        auto *to = request.add_to();
+        to->set_name("Anna");
+        to->set_email(Anna.toStdString());
+        request.set_subject("Trailhead photo");
+        request.set_text("See attached map and note.");
+        auto *att0 = request.add_attachments();
+        att0->set_filename("note.txt");
+        att0->set_mime_type("text/plain");
+        att0->set_data(textPayload.constData(), static_cast<size_t>(textPayload.size()));
+        auto *att1 = request.add_attachments();
+        att1->set_filename("map.jpg");
+        att1->set_mime_type("image/jpeg");
+        att1->set_data(binaryPayload.constData(), static_cast<size_t>(binaryPayload.size()));
+
+        const auto [status, response] = call(m_bridge.mail.get(), &Mail::SendMessage, request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+
+        // 1. Authenticated SMTP server received a valid multipart/mixed message
+        //    whose decoded attachment bytes match what we sent.
+        QTRY_COMPARE_WITH_TIMEOUT(m_smtp.rawMessages().size(), 2, 30000);
+        QByteArray receivedWire;
+        for (const QByteArray &raw : m_smtp.rawMessages()) {
+            if (raw.contains("Subject: Trailhead photo")) {
+                receivedWire = raw;
+            }
+        }
+        QVERIFY(!receivedWire.isEmpty());
+        auto parsed = std::make_shared<KMime::Message>();
+        parsed->setContent(KMime::CRLFtoLF(receivedWire));
+        parsed->parse();
+        QCOMPARE(mailtext::bodyText(*parsed).text, QStringLiteral("See attached map and note."));
+        v1::AttachmentData wireAtt0;
+        v1::AttachmentData wireAtt1;
+        QVERIFY(mailtext::extractAttachment(*parsed, 0, &wireAtt0));
+        QVERIFY(mailtext::extractAttachment(*parsed, 1, &wireAtt1));
+        QCOMPARE(wireAtt0.filename(), "note.txt");
+        QCOMPARE(wireAtt0.mime_type(), "text/plain");
+        QCOMPARE(QByteArray::fromStdString(wireAtt0.data()), textPayload);
+        QCOMPARE(wireAtt1.filename(), "map.jpg");
+        QCOMPARE(wireAtt1.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(wireAtt1.data()), binaryPayload);
+
+        // 2. Akonadi APPENDed the copy to Dovecot's .Sent mailbox, and we can
+        //    list it and download both attachments back through GetAttachment.
+        QTRY_COMPARE_WITH_TIMEOUT(m_dovecot.count(Stefan, QStringLiteral(".Sent")), 2, 30000);
+        const auto sentFolder = folder(m_accountId, v1::MAIL_FOLDER_ROLE_SENT);
+        QVERIFY(sentFolder);
+        std::string sentId;
+        QTRY_VERIFY_WITH_TIMEOUT(([this, &sentFolder, &sentId] {
+            v1::ListMessagesRequest listReq;
+            listReq.set_folder_id(sentFolder->id());
+            listReq.set_page_size(20);
+            const auto [st, page] = call(m_bridge.mail.get(), &Mail::ListMessages, listReq);
+            if (!st.ok()) {
+                return false;
+            }
+            for (const auto &m : page.messages()) {
+                if (m.subject() == "Trailhead photo") {
+                    sentId = m.id();
+                    return true;
+                }
+            }
+            return false;
+        }()), 20000);
+
+        v1::GetMessageRequest getReq;
+        getReq.set_message_id(sentId);
+        const auto [getSt, sentMsg] = call(m_bridge.mail.get(), &Mail::GetMessage, getReq);
+        QVERIFY2(getSt.ok(), getSt.error_message().c_str());
+        QVERIFY(sentMsg.summary().has_attachments());
+        QCOMPARE(sentMsg.attachments_size(), 2);
+        QCOMPARE(sentMsg.attachments(0).filename(), "note.txt");
+        QCOMPARE(sentMsg.attachments(1).filename(), "map.jpg");
+        QCOMPARE(sentMsg.attachments(1).size_bytes(), binaryPayload.size());
+
+        v1::GetAttachmentRequest dlReq;
+        dlReq.set_message_id(sentId);
+        dlReq.set_index(1);
+        const auto [dlSt, dlAtt] = call(m_bridge.mail.get(), &Mail::GetAttachment, dlReq);
+        QVERIFY2(dlSt.ok(), dlSt.error_message().c_str());
+        QCOMPARE(dlAtt.filename(), "map.jpg");
+        QCOMPARE(dlAtt.mime_type(), "image/jpeg");
+        QCOMPARE(QByteArray::fromStdString(dlAtt.data()), binaryPayload);
     }
 
     void addDiscovered()

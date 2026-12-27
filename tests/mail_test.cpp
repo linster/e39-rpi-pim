@@ -190,6 +190,14 @@ private:
         return call(m_bridge.mail.get(), &Mail::SendMessage, request);
     }
 
+    std::pair<grpc::Status, v1::AttachmentData> getAttachment(const std::string &messageId, int index)
+    {
+        v1::GetAttachmentRequest request;
+        request.set_message_id(messageId);
+        request.set_index(index);
+        return call(m_bridge.mail.get(), &Mail::GetAttachment, request);
+    }
+
 private Q_SLOTS:
     void initTestCase()
     {
@@ -633,6 +641,158 @@ private Q_SLOTS:
         QCOMPARE(m.text(), "FYI");
         QCOMPARE(m.attachments_size(), 1);
         QCOMPARE(m.attachments(0).mime_type(), "message/rfc822");
+    }
+
+    void getAttachmentExistingAndErrors()
+    {
+        const auto insurance = *message("inbox", "Insurance documents");
+        const auto [status, att] = getAttachment(insurance.id(), 0);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QCOMPARE(att.filename(), "policy.pdf");
+        QCOMPARE(att.mime_type(), "application/pdf");
+        QCOMPARE(static_cast<int>(att.data().size()), 82);
+        QVERIFY(QByteArray::fromStdString(att.data()).startsWith("%PDF-"));
+
+        // Out-of-range indices and unknown message id -> NOT_FOUND.
+        QCOMPARE(getAttachment(insurance.id(), -1).first.error_code(), grpc::StatusCode::NOT_FOUND);
+        QCOMPARE(getAttachment(insurance.id(), 1).first.error_code(), grpc::StatusCode::NOT_FOUND);
+        QCOMPARE(getAttachment("999999", 0).first.error_code(), grpc::StatusCode::NOT_FOUND);
+    }
+
+    void sendWithAttachmentsAndRoundTrip()
+    {
+        // Validation: empty filename, invalid MIME type, and >25 MiB total size.
+        {
+            v1::SendMessageRequest bad;
+            bad.add_to()->set_email("anna@example.com");
+            auto *a = bad.add_attachments();
+            a->set_filename("   ");
+            a->set_data("hi");
+            QCOMPARE(send(bad).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        }
+        {
+            v1::SendMessageRequest bad;
+            bad.add_to()->set_email("anna@example.com");
+            auto *a = bad.add_attachments();
+            a->set_filename("notes.txt");
+            a->set_mime_type("not-a-mime-type");
+            a->set_data("hi");
+            QCOMPARE(send(bad).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        }
+        {
+            v1::SendMessageRequest oversized;
+            oversized.add_to()->set_email("anna@example.com");
+            auto *a = oversized.add_attachments();
+            a->set_filename("huge.bin");
+            a->set_mime_type("application/octet-stream");
+            a->set_data(std::string(static_cast<size_t>(MailService::MaxTotalAttachmentBytes) + 1, 'x'));
+            QCOMPARE(send(oversized).first.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+        }
+
+        // Send a reply carrying two attachments (binary + default MIME type, >4 MiB total to verify 32 MiB gRPC cap).
+        const auto trip = *message("inbox", "Road trip plans");
+        QByteArray binaryPayload;
+        binaryPayload.reserve(5 * 1024 * 1024);
+        for (int i = 0; i < 5 * 1024 * 1024; ++i) {
+            binaryPayload.append(static_cast<char>(i & 0xFF));
+        }
+        const QByteArray textPayload("Route waypoints\n1. Banff\n2. Jasper\n");
+
+        const qsizetype beforeNotices = m_notices->messages().size();
+        const int smtpBefore = m_smtp.messages().size();
+        v1::SendMessageRequest request;
+        request.set_account_id(m_account.identifier().toStdString());
+        request.add_to()->set_email("anna@example.com");
+        request.set_subject("Re: Road trip plans with photos");
+        request.set_text("Attached the route and photo.");
+        request.set_in_reply_to_id(trip.id());
+        auto *att0 = request.add_attachments();
+        att0->set_filename("waypoints.txt");
+        att0->set_mime_type("text/plain");
+        att0->set_data(textPayload.constData(), static_cast<size_t>(textPayload.size()));
+        auto *att1 = request.add_attachments();
+        att1->set_filename("photo.bin");
+        // Leave mime_type empty -> should default to application/octet-stream.
+        att1->set_data(binaryPayload.constData(), static_cast<size_t>(binaryPayload.size()));
+
+        const auto [status, response] = send(request);
+        QVERIFY2(status.ok(), status.error_message().c_str());
+        QVERIFY(!response.outbox_message_id().empty());
+
+        const auto sentNotice = m_notices->waitFor([&](const v1::MailNotice &n) {
+            return (n.has_sent() && n.sent().outbox_message_id() == response.outbox_message_id())
+                || (n.has_send_failed() && n.send_failed().outbox_message_id() == response.outbox_message_id());
+        }, SyncTimeoutMs, beforeNotices);
+        QVERIFY(sentNotice);
+        QVERIFY2(sentNotice->has_sent(), sentNotice->send_failed().reason().c_str());
+
+        QTRY_COMPARE_WITH_TIMEOUT(m_smtp.messages().size(), smtpBefore + 1, SyncTimeoutMs);
+        QString received;
+        for (const auto &m : m_smtp.messages()) {
+            if (m.contains(QLatin1StringView("Re: Road trip plans with photos"))) {
+                received = m;
+            }
+        }
+        QVERIFY2(received.contains(QLatin1StringView("multipart/mixed")), "expected multipart/mixed");
+        QVERIFY2(received.contains(QLatin1StringView("In-Reply-To: <trip-1@example.com>")), "expected reply header");
+        QVERIFY2(received.contains(QLatin1StringView("Content-Transfer-Encoding: base64")), "expected base64 encoding");
+
+        QTRY_VERIFY_WITH_TIMEOUT(subjects("sent-mail").contains(QStringLiteral("Re: Road trip plans with photos")), 10000);
+        const auto sent = *message("sent-mail", "Re: Road trip plans with photos");
+        const auto [getSt, sentMsg] = get(sent.id());
+        QVERIFY2(getSt.ok(), getSt.error_message().c_str());
+        QCOMPARE(sentMsg.text(), "Attached the route and photo.");
+        QVERIFY(sentMsg.summary().has_attachments());
+        QCOMPARE(sentMsg.attachments_size(), 2);
+        QCOMPARE(sentMsg.attachments(0).filename(), "waypoints.txt");
+        QCOMPARE(sentMsg.attachments(0).mime_type(), "text/plain");
+        QCOMPARE(sentMsg.attachments(0).size_bytes(), textPayload.size());
+        QCOMPARE(sentMsg.attachments(1).filename(), "photo.bin");
+        QCOMPARE(sentMsg.attachments(1).mime_type(), "application/octet-stream");
+        QCOMPARE(sentMsg.attachments(1).size_bytes(), binaryPayload.size());
+
+        // Download both attachments back via GetAttachment and verify exact bytes.
+        const auto [dl0St, dl0] = getAttachment(sent.id(), 0);
+        QVERIFY2(dl0St.ok(), dl0St.error_message().c_str());
+        QCOMPARE(dl0.filename(), "waypoints.txt");
+        QCOMPARE(dl0.mime_type(), "text/plain");
+        QCOMPARE(QByteArray::fromStdString(dl0.data()), textPayload);
+
+        const auto [dl1St, dl1] = getAttachment(sent.id(), 1);
+        QVERIFY2(dl1St.ok(), dl1St.error_message().c_str());
+        QCOMPARE(dl1.filename(), "photo.bin");
+        QCOMPARE(dl1.mime_type(), "application/octet-stream");
+        QCOMPARE(QByteArray::fromStdString(dl1.data()), binaryPayload);
+
+        // Forward + extra file attachment: both the forwarded .eml and the extra file are attached.
+        const auto insurance = *message("inbox", "Insurance documents");
+        const qsizetype beforeFwd = m_notices->messages().size();
+        v1::SendMessageRequest fwdReq;
+        fwdReq.set_account_id(m_account.identifier().toStdString());
+        fwdReq.add_to()->set_email("bob@example.com");
+        fwdReq.set_subject("Fwd: Insurance + receipt");
+        fwdReq.set_text("Both attached.");
+        fwdReq.set_forward_of_id(insurance.id());
+        auto *receipt = fwdReq.add_attachments();
+        receipt->set_filename("receipt.txt");
+        receipt->set_mime_type("text/plain");
+        receipt->set_data("Paid $120");
+        const auto [fwdSt, fwdResp] = send(fwdReq);
+        QVERIFY2(fwdSt.ok(), fwdSt.error_message().c_str());
+        const auto fwdNotice = m_notices->waitFor([&](const v1::MailNotice &n) {
+            return (n.has_sent() && n.sent().outbox_message_id() == fwdResp.outbox_message_id())
+                || (n.has_send_failed() && n.send_failed().outbox_message_id() == fwdResp.outbox_message_id());
+        }, SyncTimeoutMs, beforeFwd);
+        QVERIFY(fwdNotice && fwdNotice->has_sent());
+        QTRY_VERIFY_WITH_TIMEOUT(subjects("sent-mail").contains(QStringLiteral("Fwd: Insurance + receipt")), 10000);
+        const auto sentFwd = *message("sent-mail", "Fwd: Insurance + receipt");
+        const auto sentFwdMsg = get(sentFwd.id()).second;
+        QCOMPARE(sentFwdMsg.attachments_size(), 2);
+        QCOMPARE(sentFwdMsg.attachments(0).mime_type(), "message/rfc822");
+        QCOMPARE(sentFwdMsg.attachments(1).filename(), "receipt.txt");
+        const auto [recSt, recAtt] = getAttachment(sentFwd.id(), 1);
+        QVERIFY2(recSt.ok(), recSt.error_message().c_str());
+        QCOMPARE(recAtt.data(), "Paid $120");
     }
 
     void setFolderSyncAndSyncFolder()

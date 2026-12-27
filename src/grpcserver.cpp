@@ -80,6 +80,8 @@ bool GrpcServer::start(const QString &listenAddress)
     });
 
     grpc::ServerBuilder builder;
+    builder.SetMaxReceiveMessageSize(MaxMessageSizeBytes);
+    builder.SetMaxSendMessageSize(MaxMessageSizeBytes);
     int port = 0;
     builder.AddListeningPort(listenAddress.toStdString(), grpc::InsecureServerCredentials(), &port);
     for (auto *service : m_services) {

@@ -510,6 +510,41 @@ grpc::ServerUnaryReactor *MailService::GetMessageHtml(grpc::CallbackServerContex
     });
 }
 
+grpc::ServerUnaryReactor *MailService::GetAttachment(grpc::CallbackServerContext *context,
+                                                     const v1::GetAttachmentRequest *request,
+                                                     v1::AttachmentData *response)
+{
+    return onQt(context, [this, request, response](UnaryCall call) {
+        getAttachment(request, response, call);
+    });
+}
+
+void MailService::getAttachment(const v1::GetAttachmentRequest *request, v1::AttachmentData *response, UnaryCall call)
+{
+    if (auto status = akonadiAvailable(); !status.ok()) {
+        call.finish(status);
+        return;
+    }
+    if (request->index() < 0) {
+        call.finish(notFound(QStringLiteral("No attachment at index %1").arg(request->index())));
+        return;
+    }
+    google::protobuf::RepeatedPtrField<std::string> ids;
+    *ids.Add() = request->message_id();
+    fetchItems(ids, true, [request, response, call](grpc::Status status, const Akonadi::Item::List &items) {
+        if (!status.ok()) {
+            call.finish(status);
+            return;
+        }
+        const MessagePtr message = items.first().payload<MessagePtr>();
+        if (!mailtext::extractAttachment(*message, request->index(), response)) {
+            call.finish(notFound(QStringLiteral("No attachment at index %1").arg(request->index())));
+            return;
+        }
+        call.finish();
+    });
+}
+
 void MailService::getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, std::string *html, UnaryCall call)
 {
     if (auto status = akonadiAvailable(); !status.ok()) {
@@ -765,6 +800,25 @@ void MailService::sendMessage(const v1::SendMessageRequest *request, v1::SendMes
         call.finish(invalidArgument(QStringLiteral("Reply or forward, not both")));
         return;
     }
+    int64_t totalAttachmentBytes = 0;
+    for (const auto &attachment : request->attachments()) {
+        QString filename = QString::fromStdString(attachment.filename()).trimmed();
+        filename.remove(u'\r');
+        filename.remove(u'\n');
+        if (filename.isEmpty()) {
+            call.finish(invalidArgument(QStringLiteral("Attachment filename is empty")));
+            return;
+        }
+        if (!mailtext::isValidMimeType(attachment.mime_type())) {
+            call.finish(invalidArgument(QStringLiteral("Invalid attachment MIME type: %1").arg(QString::fromStdString(attachment.mime_type()))));
+            return;
+        }
+        totalAttachmentBytes += static_cast<int64_t>(attachment.data().size());
+        if (totalAttachmentBytes > MaxTotalAttachmentBytes) {
+            call.finish(invalidArgument(QStringLiteral("Total attachment size exceeds %1 MiB limit").arg(MaxTotalAttachmentBytes / (1024 * 1024))));
+            return;
+        }
+    }
     const std::string originalId = request->in_reply_to_id().empty() ? request->forward_of_id() : request->in_reply_to_id();
     if (originalId.empty()) {
         queueMessage(request, nullptr, response, call);
@@ -848,18 +902,25 @@ void MailService::queueMessage(const v1::SendMessageRequest *request,
         }
         after.repliedTo = *fromApiId(request->in_reply_to_id());
     }
-    if (original && !request->forward_of_id().empty()) {
+    const bool hasForward = original && !request->forward_of_id().empty();
+    const bool hasAttachments = !request->attachments().empty();
+    if (hasForward || hasAttachments) {
         message->contentType()->setMimeType("multipart/mixed");
         message->contentType()->setBoundary(KMime::multiPartBoundary());
         message->appendContent(textPart(text));
-        auto attached = std::make_unique<KMime::Content>();
-        attached->contentType()->setMimeType("message/rfc822");
-        attached->contentDisposition()->setDisposition(KMime::Headers::CDattachment);
-        QString name = std::as_const(*original).subject() ? std::as_const(*original).subject()->asUnicodeString() : QString();
-        attached->contentDisposition()->setFilename((name.isEmpty() ? QStringLiteral("message") : name) + QStringLiteral(".eml"));
-        attached->setBody(original->encodedContent());
-        message->appendContent(std::move(attached));
-        after.forwarded = *fromApiId(request->forward_of_id());
+        if (hasForward) {
+            auto attached = std::make_unique<KMime::Content>();
+            attached->contentType()->setMimeType("message/rfc822");
+            attached->contentDisposition()->setDisposition(KMime::Headers::CDattachment);
+            QString name = std::as_const(*original).subject() ? std::as_const(*original).subject()->asUnicodeString() : QString();
+            attached->contentDisposition()->setFilename((name.isEmpty() ? QStringLiteral("message") : name) + QStringLiteral(".eml"));
+            attached->setBody(original->encodedContent());
+            message->appendContent(std::move(attached));
+            after.forwarded = *fromApiId(request->forward_of_id());
+        }
+        for (const auto &attachment : request->attachments()) {
+            message->appendContent(mailtext::buildAttachmentPart(attachment));
+        }
     } else {
         message->contentType()->setMimeType("text/plain");
         message->contentType()->setCharset("utf-8");

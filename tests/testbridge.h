@@ -196,7 +196,12 @@ public:
         if (!server->start(QStringLiteral("127.0.0.1:0"))) {
             return false;
         }
-        auto channel = grpc::CreateChannel("127.0.0.1:" + std::to_string(server->port()), grpc::InsecureChannelCredentials());
+        grpc::ChannelArguments channelArgs;
+        channelArgs.SetMaxReceiveMessageSize(GrpcServer::MaxMessageSizeBytes);
+        channelArgs.SetMaxSendMessageSize(GrpcServer::MaxMessageSizeBytes);
+        auto channel = grpc::CreateCustomChannel("127.0.0.1:" + std::to_string(server->port()),
+                                                 grpc::InsecureChannelCredentials(),
+                                                 channelArgs);
         this->status = v1::StatusService::NewStub(channel);
         calendars = v1::CalendarService::NewStub(channel);
         todos = v1::TodoService::NewStub(channel);

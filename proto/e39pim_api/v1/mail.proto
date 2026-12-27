@@ -21,6 +21,7 @@ syntax = "proto3";
 
 package e39pim.v1;
 
+import "e39pim_api/v1/common.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -41,6 +42,9 @@ service MailService {
   // Like GetMessage (the same message, text and all), plus the message's
   // HTML body for showing it as a web page. See MailMessageHtml.
   rpc GetMessageHtml(GetMessageRequest) returns (MailMessageHtml);
+  // Downloads one attachment's raw bytes by its 0-based index from
+  // GetMessage. NOT_FOUND for an unknown message or out-of-range index.
+  rpc GetAttachment(GetAttachmentRequest) returns (AttachmentData);
   // Read/unread, flagged/unflagged; only the fields that are set change.
   rpc SetMessageFlags(SetMessageFlagsRequest) returns (google.protobuf.Empty);
   // To another folder of the same account. FAILED_PRECONDITION across
@@ -135,7 +139,7 @@ message MessageSummary {
 }
 
 message Attachment {
-  // Position among the message's attachments (for a later download call).
+  // 0-based position among the message's attachments (pass to GetAttachment).
   int32 index = 1;
   string filename = 2;
   string mime_type = 3;
@@ -200,6 +204,12 @@ message GetMessageRequest {
   bool mark_seen = 2;
 }
 
+message GetAttachmentRequest {
+  string message_id = 1;
+  // 0-based index from MailMessage.attachments.
+  int32 index = 2;
+}
+
 message SetMessageFlagsRequest {
   repeated string message_ids = 1;
   optional bool seen = 2;
@@ -230,6 +240,9 @@ message SendMessageRequest {
   // Forwarding this message: attached as a whole, marked forwarded once
   // sent.
   string forward_of_id = 8;
+  // Outgoing file attachments (encoded as multipart/mixed base64 parts).
+  // Total decoded size is capped at 25 MiB (INVALID_ARGUMENT if exceeded).
+  repeated AttachmentData attachments = 9;
 }
 
 message SendMessageResponse {

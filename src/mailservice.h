@@ -44,6 +44,7 @@ class MailService final : public QObject, public v1::MailService::CallbackServic
 public:
     static constexpr int CoalesceMs = 300;
     static constexpr auto DispatcherAgentType = "akonadi_maildispatcher_agent";
+    static constexpr int64_t MaxTotalAttachmentBytes = 25LL * 1024 * 1024;
 
     explicit MailService(MailStore &store, bool readOnly = false, QObject *parent = nullptr);
 
@@ -59,6 +60,9 @@ public:
     grpc::ServerUnaryReactor *GetMessageHtml(grpc::CallbackServerContext *context,
                                              const v1::GetMessageRequest *request,
                                              v1::MailMessageHtml *response) override;
+    grpc::ServerUnaryReactor *GetAttachment(grpc::CallbackServerContext *context,
+                                            const v1::GetAttachmentRequest *request,
+                                            v1::AttachmentData *response) override;
     grpc::ServerUnaryReactor *SetMessageFlags(grpc::CallbackServerContext *context,
                                               const v1::SetMessageFlagsRequest *request,
                                               google::protobuf::Empty *response) override;
@@ -92,6 +96,7 @@ private:
     // GetMessage and GetMessageHtml (html: where the HTML body goes, or
     // null).
     void getMessage(const v1::GetMessageRequest *request, v1::MailMessage *response, std::string *html, UnaryCall call);
+    void getAttachment(const v1::GetAttachmentRequest *request, v1::AttachmentData *response, UnaryCall call);
     void setFlags(const v1::SetMessageFlagsRequest *request, UnaryCall call);
     void moveMessages(const v1::MoveMessagesRequest *request, UnaryCall call);
     void trashMessages(const v1::TrashMessagesRequest *request, UnaryCall call);

@@ -139,6 +139,51 @@ void addAttachments(KMime::Message &message, v1::MailMessage *out)
     }
 }
 
+bool extractAttachment(KMime::Message &message, int index, v1::AttachmentData *out)
+{
+    const auto parts = message.attachments();
+    if (index < 0 || index >= parts.size()) {
+        return false;
+    }
+    const auto *content = parts.at(index);
+    out->set_filename(attachmentName(content).toStdString());
+    const auto *type = content->contentType();
+    out->set_mime_type(type ? QString::fromLatin1(type->mimeType()).toStdString() : "application/octet-stream");
+    const QByteArray bytes = content->bodyIsMessage() ? content->encodedBody() : content->decodedBody();
+    out->set_data(bytes.constData(), static_cast<size_t>(bytes.size()));
+    return true;
+}
+
+bool isValidMimeType(const std::string &mimeType)
+{
+    const QString trimmed = QString::fromStdString(mimeType).trimmed();
+    if (trimmed.isEmpty()) {
+        return true;
+    }
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$"));
+    return valid.match(trimmed).hasMatch();
+}
+
+std::unique_ptr<KMime::Content> buildAttachmentPart(const v1::AttachmentData &in)
+{
+    auto part = std::make_unique<KMime::Content>();
+    const QString mimeTypeStr = QString::fromStdString(in.mime_type()).trimmed();
+    const QByteArray mimeType = mimeTypeStr.isEmpty() ? QByteArrayLiteral("application/octet-stream") : mimeTypeStr.toLatin1();
+    QString filename = QString::fromStdString(in.filename()).trimmed();
+    filename.remove(u'\r');
+    filename.remove(u'\n');
+    if (filename.isEmpty()) {
+        filename = QStringLiteral("attachment");
+    }
+    part->contentType()->setMimeType(mimeType);
+    part->contentType()->setName(filename);
+    part->contentDisposition()->setDisposition(KMime::Headers::CDattachment);
+    part->contentDisposition()->setFilename(filename);
+    part->contentTransferEncoding()->setEncoding(KMime::Headers::CEbase64);
+    part->setBody(QByteArray(in.data().data(), static_cast<qsizetype>(in.data().size())));
+    return part;
+}
+
 bool parseAddress(const v1::MailAddress &in, KMime::Types::Mailbox *out)
 {
     const QString email = QString::fromStdString(in.email()).trimmed();

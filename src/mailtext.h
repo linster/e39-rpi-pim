@@ -35,6 +35,18 @@ QString htmlToText(const QString &html);
 // parts, attached messages).
 void addAttachments(KMime::Message &message, v1::MailMessage *out);
 
+// Extracts the attachment at 0-based `index` (in the same order as
+// addAttachments()) into `out`; false if `index` is out of range.
+bool extractAttachment(KMime::Message &message, int index, v1::AttachmentData *out);
+
+// True if `mimeType` is empty (caller falls back to application/octet-stream)
+// or a clean "type/subtype" token with no whitespace, semicolons, or control
+// characters.
+bool isValidMimeType(const std::string &mimeType);
+
+// Builds a base64-encoded Content-Disposition: attachment MIME part from `in`.
+std::unique_ptr<KMime::Content> buildAttachmentPart(const v1::AttachmentData &in);
+
 // Header (From, To, Cc, ...; null = absent) → API addresses.
 template<typename Header>
 void addAddresses(const Header *header, google::protobuf::RepeatedPtrField<v1::MailAddress> *out)
